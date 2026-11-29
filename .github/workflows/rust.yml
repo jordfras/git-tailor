@@ -44,6 +44,6 @@ jobs:
     steps:
     - uses: actions/checkout@v5
     - name: Clippy
-      run: cargo clippy --all-targets -- -D warnings --verbose
+      run: cargo clippy --workspace --all-targets -- -D warnings --verbose
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --workspace --verbose
