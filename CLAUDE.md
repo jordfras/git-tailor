@@ -120,8 +120,10 @@ stays plain.
 
 ### Code Quality
 
-After any Rust code change, run `cargo fmt`, `cargo clippy --all-targets`, and
-`cargo test`. The codebase maintains zero clippy warnings.
+The codebase maintains zero clippy warnings, and every commit except a TDD
+red step passes its tests. Hooks enforce fmt, clippy and the tests (see
+`.claude/README.md`), so don't run them by habit. When you need test results
+mid-task, run `cargo nextest run`, filtered when you can, not `cargo test`.
 
 ### Commit Conventions
 

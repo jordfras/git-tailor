@@ -44,6 +44,11 @@ jobs:
     steps:
     - uses: actions/checkout@v5
     - name: Clippy
-      run: cargo clippy --all-targets -- -D warnings --verbose
+      run: cargo clippy --workspace --all-targets -- -D warnings --verbose
+    - name: Install nextest
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-nextest
+    # nextest skips doctests; the crate has none that run.
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo nextest run --workspace --no-fail-fast
