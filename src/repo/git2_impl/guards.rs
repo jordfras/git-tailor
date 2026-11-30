@@ -41,6 +41,19 @@ fn leftover_fold_refusal(commit: git2::Oid) -> anyhow::Error {
     )
 }
 
+/// What the operation does with the commit it targets. Every other commit on
+/// the line is replayed, and a replay can neither keep a merge's second
+/// parent nor tell a fold's leftover commit from the user's own work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    /// Replayed like the rest.
+    Replayed,
+    /// Rebuilt where it stands with all its parents, so it may be a merge.
+    RebuiltInPlace(git2::Oid),
+    /// Removed from the history, so it may be a fold's leftover commit.
+    Dropped(git2::Oid),
+}
+
 impl Git2Repo {
     /// Refuse if the working tree or index has any staged or unstaged changes,
     /// ignoring submodule pointer updates (consistent with `git rebase`).
@@ -231,12 +244,11 @@ impl Git2Repo {
     /// Refuse to rewrite the commits on `head`'s first-parent line down to
     /// where `kept` reaches — the whole line when `kept` is empty — if one
     /// cannot be rebuilt faithfully: it has parents other than the ones its
-    /// object records, or it is a merge other than `in_place`, the commit an
-    /// operation rebuilds where it stands. Everything else is replayed, and a
-    /// replay picks one parent: it flattens a merge or fails on it. Also refused
-    /// is a fold's temporary commit that no fold in flight owns, which a
-    /// rewrite would make part of the user's history — unless it is `dropped`,
-    /// which takes it out of that history instead.
+    /// object records, or it is a merge, unless it is [`Target::RebuiltInPlace`].
+    /// Everything else is replayed, and a replay picks one parent: it flattens
+    /// a merge or fails on it. Also refused is a fold's temporary commit that
+    /// no fold in flight owns, which a rewrite would make part of the user's
+    /// history — unless it is [`Target::Dropped`].
     ///
     /// A shallow clone's boundary reports no parents and `.git/info/grafts`
     /// substitutes others, while the object keeps its real ones. Rebuilding
@@ -249,8 +261,7 @@ impl Git2Repo {
         &self,
         kept: impl IntoIterator<Item = git2::Oid>,
         head: git2::Oid,
-        in_place: Option<git2::Oid>,
-        dropped: Option<git2::Oid>,
+        target: Target,
     ) -> Result<()> {
         for commit in self.first_parent_line(kept, head)? {
             let commit = commit?;
@@ -259,17 +270,23 @@ impl Git2Repo {
             if reported != self.recorded_parents(commit)? {
                 return Err(self.false_parents_error(commit, reported.is_empty()));
             }
-            if reported.len() > 1 && Some(commit) != in_place {
+            if reported.len() > 1 && target != Target::RebuiltInPlace(commit) {
                 return Err(merge_refusal(commit));
             }
-            if lift_op::is_temp_commit(&object)
-                && Some(commit) != dropped
-                && !self.is_folding_from(commit, head)
-            {
+            if self.is_leftover_fold(&object, head, target) {
                 return Err(leftover_fold_refusal(commit));
             }
         }
         Ok(())
+    }
+
+    /// Whether `object` is a fold's temporary commit that a rewrite from `head`
+    /// would make part of the user's history.
+    fn is_leftover_fold(&self, object: &git2::Commit<'_>, head: git2::Oid, target: Target) -> bool {
+        if !lift_op::is_temp_commit(object) || target == Target::Dropped(object.id()) {
+            return false;
+        }
+        !self.is_folding_from(object.id(), head)
     }
 
     /// Whether `temp` belongs to the fold an operation from `head` is part of: a
@@ -311,7 +328,11 @@ impl Git2Repo {
     /// everything above it up to `head`. All its parents stay put.
     pub(super) fn refuse_rewriting_from(&self, commit: &Oid, head: &Oid) -> Result<()> {
         let commit = git2::Oid::from(commit);
-        self.refuse_unrewritable(self.parents_of(commit)?, git2::Oid::from(head), None, None)
+        self.refuse_unrewritable(
+            self.parents_of(commit)?,
+            git2::Oid::from(head),
+            Target::Replayed,
+        )
     }
 
     /// [`Self::refuse_rewriting_from`] for dropping `commit`, which may be a
@@ -321,8 +342,7 @@ impl Git2Repo {
         self.refuse_unrewritable(
             self.parents_of(commit)?,
             git2::Oid::from(head),
-            None,
-            Some(commit),
+            Target::Dropped(commit),
         )
     }
 
@@ -334,8 +354,7 @@ impl Git2Repo {
         self.refuse_unrewritable(
             self.parents_of(commit)?,
             git2::Oid::from(head),
-            Some(commit),
-            None,
+            Target::RebuiltInPlace(commit),
         )
     }
 

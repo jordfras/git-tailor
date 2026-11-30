@@ -21,6 +21,7 @@ use bstr::ByteSlice;
 use super::super::RebaseOutcome;
 use super::Git2Repo;
 use super::cherry_pick::{ChainCtx, advance_and_finish, replace_root_and_replay};
+use super::guards::Target;
 use crate::Oid;
 
 pub(super) fn move_commit(
@@ -53,7 +54,7 @@ pub(super) fn move_commit(
             }
         }
     };
-    repo.refuse_unrewritable(kept, head_git_oid, None, None)?;
+    repo.refuse_unrewritable(kept, head_git_oid, Target::Replayed)?;
 
     let original_branch_oid = head_oid.clone();
 
