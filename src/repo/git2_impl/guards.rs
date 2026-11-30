@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::{Git2Repo, journal, lift_op, reads};
+use super::{Git2Repo, journal, lift_op};
 use crate::Oid;
 use crate::repo::{RepoRead, RepoWrite};
 
@@ -180,7 +180,7 @@ impl Git2Repo {
     /// microseconds, where the one this closes is however long the commit list
     /// has been on screen.
     pub(super) fn refuse_if_branch_moved(&self, expected: &Oid) -> Result<()> {
-        let actual = reads::head_oid(self)?;
+        let actual = self.head_oid()?;
         Self::check_branch_tip(&actual, expected)
     }
 

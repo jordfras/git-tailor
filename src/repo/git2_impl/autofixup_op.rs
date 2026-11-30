@@ -141,7 +141,7 @@ fn run_batch(
 ) -> Result<RebaseOutcome> {
     let plan = plan_of(&ctx)?.clone();
     while ctx.landed < plan.steps.len() {
-        let current_tip = reads::head_oid(repo)?;
+        let current_tip = repo.head_oid()?;
         let current = reads::list_oids(repo, &current_tip, &ctx.reference_oid)?;
         if current.len() + ctx.landed != plan.commits.len() {
             anyhow::bail!("The branch no longer matches the autofixup that was planned for it.");

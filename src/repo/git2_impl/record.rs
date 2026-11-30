@@ -18,8 +18,9 @@
 
 use anyhow::{Context, Result};
 
-use super::{Git2Repo, journal, lift_op, reads};
+use super::{Git2Repo, journal, lift_op};
 use crate::Oid;
+use crate::repo::RepoRead;
 
 /// What the working tree held when a rewrite started.
 #[derive(Clone, Copy)]
@@ -117,7 +118,7 @@ impl Git2Repo {
         started_from: StartedFrom,
         e: anyhow::Error,
     ) -> anyhow::Error {
-        let Ok(tip) = reads::head_oid(self) else {
+        let Ok(tip) = self.head_oid() else {
             return e;
         };
         if &tip == resumed_from {
@@ -199,7 +200,7 @@ impl Git2Repo {
         label: &str,
         snapshot: &crate::repo::LiftedRow,
     ) -> Result<()> {
-        let tip_after = reads::head_oid(self)?;
+        let tip_after = self.head_oid()?;
         let index_tree_after = {
             let mut index = self.inner.index().context("failed to open index")?;
             index.read(true).context("failed to refresh index")?;
@@ -235,7 +236,7 @@ impl Git2Repo {
         label: &str,
         snapshot: &crate::repo::LiftedRow,
     ) -> Result<Option<crate::repo::ConflictState>> {
-        let tip_after = reads::head_oid(self)?;
+        let tip_after = self.head_oid()?;
         let index_tree_after = match lift_op::finish(self, snapshot)? {
             lift_op::Settled::Done(index_tree) => index_tree,
             lift_op::Settled::Clash(files) => {
@@ -298,7 +299,7 @@ impl Git2Repo {
     /// Push an undo entry from `tip_before` to the current HEAD, unless the
     /// branch did not actually move.
     pub(super) fn record_undo_if_changed(&mut self, label: &str, tip_before: &Oid) -> Result<()> {
-        if let Ok(after) = reads::head_oid(self)
+        if let Ok(after) = self.head_oid()
             && &after != tip_before
         {
             journal::record_undo(self, label, tip_before, &after)?;
@@ -314,7 +315,7 @@ impl Git2Repo {
         label: &str,
         op: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<crate::repo::StageOutcome> {
-        let head = reads::head_oid(self)?;
+        let head = self.head_oid()?;
         let before = journal::current_index_tree(self)?;
         op(self)?;
         let after = journal::current_index_tree(self)?;

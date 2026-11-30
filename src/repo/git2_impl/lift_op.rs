@@ -36,7 +36,7 @@ use super::Git2Repo;
 use super::journal;
 use super::worktree_write::WorktreeReset;
 use crate::Oid;
-use crate::repo::{ConflictState, InProgress, LiftedRow, RebaseOutcome, WorktreeSource};
+use crate::repo::{ConflictState, InProgress, LiftedRow, RebaseOutcome, RepoRead, WorktreeSource};
 
 /// Message on the temporary commit. Only ever visible if git-tailor dies
 /// between creating it and folding it away, where naming it plainly helps.
@@ -316,7 +316,7 @@ pub(super) fn continue_carry(
         .write_tree()
         .context("failed to write the resolved working tree")?;
 
-    let tip_after = super::reads::head_oid(repo)?;
+    let tip_after = repo.head_oid()?;
     let tip_tree = repo
         .inner
         .find_commit(git2::Oid::from(&tip_after))

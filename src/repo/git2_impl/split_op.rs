@@ -28,6 +28,7 @@ use super::Git2Repo;
 use super::hunks;
 use super::reads;
 use super::reword_op;
+use crate::repo::RepoRead;
 
 pub(super) fn split_commit_per_file(
     repo: &mut Git2Repo,
@@ -899,7 +900,8 @@ fn compute_hunk_group_assignment(
     reference_oid: &Oid,
     mut progress: &mut dyn FnMut(fragmap::FragMapProgress) -> bool,
 ) -> Result<fragmap::HunkGroupAssignment> {
-    let branch_commits: Vec<Oid> = reads::list_commits(repo, head_oid, reference_oid)?
+    let branch_commits: Vec<Oid> = repo
+        .list_commits(head_oid, reference_oid)?
         .into_iter()
         .filter_map(|c| c.oid.as_oid().cloned())
         .filter(|oid| oid != reference_oid || oid == commit_oid)
@@ -914,7 +916,7 @@ fn compute_hunk_group_assignment(
         if !go_on {
             return Err(fragmap::Interrupted.into());
         }
-        branch_diffs.push(reads::commit_diff_for_fragmap(repo, oid)?);
+        branch_diffs.push(repo.commit_diff_for_fragmap(oid)?);
     }
 
     fragmap::assign_hunk_groups(&branch_diffs, commit_oid, &mut progress)

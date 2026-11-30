@@ -18,37 +18,228 @@
 use anyhow::{Context, Result};
 use bstr::BString;
 
-use super::Git2Repo;
+use std::path::PathBuf;
+
+use super::{Git2Repo, conflict, journal, split_op};
+use crate::fragmap::FragMapProgress;
+use crate::repo::RepoRead;
 
 const ORIGIN_HEAD_REF: &str = "refs/remotes/origin/HEAD";
 use crate::{CommitDiff, CommitInfo, DiffLine, DiffLineKind, FileDiff, Hunk, Oid, VirtualOid};
 
-pub(super) fn head_oid(repo: &Git2Repo) -> Result<Oid> {
-    Ok(Oid::from(
-        repo.inner
-            .head()
-            .context("Failed to get HEAD")?
-            .target()
-            .context("HEAD is not a direct reference")?,
-    ))
-}
+impl RepoRead for Git2Repo {
+    fn head_oid(&self) -> Result<Oid> {
+        Ok(Oid::from(
+            self.inner
+                .head()
+                .context("Failed to get HEAD")?
+                .target()
+                .context("HEAD is not a direct reference")?,
+        ))
+    }
 
-pub(super) fn find_reference_point(repo: &Git2Repo, commit_ish: &str) -> Result<Oid> {
-    let target_object = repo
-        .inner
-        .revparse_single(commit_ish)
-        .context(format!("Failed to resolve '{}'", commit_ish))?;
-    let target_oid = target_object.id();
+    fn head_branch(&self) -> Result<String> {
+        self.current_branch_refname()
+    }
 
-    let head = repo.inner.head().context("Failed to get HEAD")?;
-    let head_oid = head.target().context("HEAD is not a direct reference")?;
+    fn find_reference_point(&self, commit_ish: &str) -> Result<Oid> {
+        let target_object = self
+            .inner
+            .revparse_single(commit_ish)
+            .context(format!("Failed to resolve '{}'", commit_ish))?;
+        let target_oid = target_object.id();
 
-    let reference_oid = repo
-        .inner
-        .merge_base(head_oid, target_oid)
-        .context("Failed to find merge base")?;
+        let head = self.inner.head().context("Failed to get HEAD")?;
+        let head_oid = head.target().context("HEAD is not a direct reference")?;
 
-    Ok(Oid::from(reference_oid))
+        let reference_oid = self
+            .inner
+            .merge_base(head_oid, target_oid)
+            .context("Failed to find merge base")?;
+
+        Ok(Oid::from(reference_oid))
+    }
+
+    fn list_commits(&self, from_oid: &Oid, to_oid: &Oid) -> Result<Vec<CommitInfo>> {
+        list_oids(self, from_oid, to_oid)?
+            .iter()
+            .map(|oid| commit_info_from(&self.inner.find_commit(git2::Oid::from(oid))?))
+            .collect()
+    }
+
+    fn commit_message_bytes(&self, commit_oid: &Oid) -> Result<BString> {
+        Ok(self
+            .inner
+            .find_commit(git2::Oid::from(commit_oid))
+            .context("failed to read the commit")?
+            .message_bytes()
+            .into())
+    }
+
+    fn commit_diff(&self, oid: &Oid, context_lines: u32) -> Result<CommitDiff> {
+        let (commit, new_tree, parent_tree) = commit_trees(self, oid)?;
+
+        let mut opts = git2::DiffOptions::new();
+        opts.context_lines(context_lines);
+        let diff = diff_trees(self, parent_tree.as_ref(), &new_tree, &mut opts)?;
+
+        extract_commit_diff(&diff, &commit)
+    }
+
+    fn commit_diff_for_fragmap(&self, oid: &Oid) -> Result<CommitDiff> {
+        let (commit, new_tree, parent_tree) = commit_trees(self, oid)?;
+
+        let mut opts = fragmap_diff_opts();
+        let diff = diff_trees(self, parent_tree.as_ref(), &new_tree, &mut opts)?;
+
+        extract_commit_diff(&diff, &commit)
+    }
+
+    /// Staged changes (index vs HEAD) with `context_lines` of context, for the
+    /// detail view.
+    fn staged_diff(&self, context_lines: u32) -> Result<Option<CommitDiff>> {
+        let mut opts = git2::DiffOptions::new();
+        opts.context_lines(context_lines);
+        let diff = diff_head_to_index(self, &mut opts)?;
+        build_synthetic_diff(&diff, VirtualOid::Staged, "(staged changes)")
+    }
+
+    /// Staged changes with 0-context tight spans, for the fragmap matrix.
+    fn staged_diff_for_fragmap(&self) -> Result<Option<CommitDiff>> {
+        let diff = diff_head_to_index(self, &mut fragmap_diff_opts())?;
+        build_synthetic_diff(&diff, VirtualOid::Staged, "(staged changes)")
+    }
+
+    /// Unstaged changes (workdir vs index) with `context_lines` of context, for the
+    /// detail view.
+    fn unstaged_diff(&self, context_lines: u32) -> Result<Option<CommitDiff>> {
+        let mut opts = git2::DiffOptions::new();
+        opts.context_lines(context_lines);
+        let diff = self.inner.diff_index_to_workdir(None, Some(&mut opts))?;
+        build_synthetic_diff(&diff, VirtualOid::Unstaged, "(unstaged changes)")
+    }
+
+    /// Unstaged changes with 0-context tight spans, for the fragmap matrix.
+    fn unstaged_diff_for_fragmap(&self) -> Result<Option<CommitDiff>> {
+        let mut opts = fragmap_diff_opts();
+        let diff = self.inner.diff_index_to_workdir(None, Some(&mut opts))?;
+        build_synthetic_diff(&diff, VirtualOid::Unstaged, "(unstaged changes)")
+    }
+
+    fn get_config_string(&self, key: &str) -> Result<Option<String>> {
+        let config = self.inner.config()?;
+        match config.get_string(key) {
+            Ok(value) => Ok(Some(value)),
+            Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn workdir(&self) -> Option<std::path::PathBuf> {
+        self.inner.workdir().map(|p| p.to_path_buf())
+    }
+
+    fn is_worktree_dirty(&self) -> Result<bool> {
+        // Calls the inherent `Git2Repo::is_worktree_dirty` (inherent methods
+        // take resolution priority over trait methods), not itself.
+        Git2Repo::is_worktree_dirty(self)
+    }
+
+    fn read_index_stage(&self, path: &std::path::Path, stage: i32) -> Result<Option<Vec<u8>>> {
+        let mut index = self.inner.index().context("failed to read index")?;
+        index
+            .read(true)
+            .context("failed to refresh index from disk")?;
+        let Some(entry) = index.get_path(path, stage) else {
+            return Ok(None);
+        };
+        let blob = self
+            .inner
+            .find_blob(entry.id)
+            .context("failed to find blob for index stage")?;
+        Ok(Some(blob.content().to_vec()))
+    }
+
+    fn read_conflicting_files(&self) -> Vec<PathBuf> {
+        conflict::read_conflicting_files(self)
+    }
+
+    fn root_commit_oid(&self) -> Result<Oid> {
+        let mut revwalk = self.inner.revwalk()?;
+        revwalk.push_head()?;
+        for oid_result in revwalk {
+            let oid = oid_result?;
+            let commit = self.inner.find_commit(oid)?;
+            if commit.parent_count() == 0 {
+                return Ok(Oid::from(oid));
+            }
+        }
+        anyhow::bail!("No root commit found reachable from HEAD")
+    }
+
+    fn default_branch(&self) -> Result<Option<String>> {
+        let reference = match self.inner.find_reference(ORIGIN_HEAD_REF) {
+            Ok(reference) => reference,
+            Err(err) if err.code() == git2::ErrorCode::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let target = reference.symbolic_target()?;
+        Ok(target.and_then(|value| value.strip_prefix("refs/remotes/").map(str::to_string)))
+    }
+
+    fn has_reference(&self, full_name: &str) -> Result<bool> {
+        // A symbolic ref whose target is gone is found but names nothing.
+        match self
+            .inner
+            .find_reference(full_name)
+            .and_then(|reference| reference.resolve())
+        {
+            Ok(_) => Ok(true),
+            Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn commit_walker<'a>(
+        &'a self,
+        from_oid: &Oid,
+        to_oid: &Oid,
+    ) -> Result<Box<dyn Iterator<Item = Result<CommitInfo>> + 'a>> {
+        let (revwalk, to_commit_oid) = revwalk_between(self, from_oid, to_oid)?;
+
+        Ok(Box::new(CommitWalkerIter {
+            repo: &self.inner,
+            revwalk,
+            to_commit_oid,
+            done: false,
+        }))
+    }
+
+    fn count_split_per_file(&self, commit_oid: &Oid) -> Result<usize> {
+        split_op::count_split_per_file(self, commit_oid)
+    }
+
+    fn count_split_per_hunk(&self, commit_oid: &Oid) -> Result<usize> {
+        split_op::count_split_per_hunk(self, commit_oid)
+    }
+
+    fn count_split_per_hunk_group(
+        &self,
+        commit_oid: &Oid,
+        head_oid: &Oid,
+        reference_oid: &Oid,
+        progress: &mut dyn FnMut(FragMapProgress) -> bool,
+    ) -> Result<usize> {
+        split_op::count_split_per_hunk_group(self, commit_oid, head_oid, reference_oid, progress)
+    }
+
+    fn pending_undo_skips_autostash(&self) -> Result<bool> {
+        journal::pending_undo_skips_autostash(self)
+    }
+
+    fn pending_redo_skips_autostash(&self) -> Result<bool> {
+        journal::pending_redo_skips_autostash(self)
+    }
 }
 
 /// Resolve our hex-string `Oid` to the `git2::Oid` of the object it names.
@@ -74,21 +265,6 @@ fn revwalk_between<'a>(
     revwalk.push(from_commit_oid)?;
 
     Ok((revwalk, to_commit_oid))
-}
-
-pub(super) fn commit_walker<'a>(
-    repo: &'a Git2Repo,
-    from_oid: &Oid,
-    to_oid: &Oid,
-) -> Result<Box<dyn Iterator<Item = Result<CommitInfo>> + 'a>> {
-    let (revwalk, to_commit_oid) = revwalk_between(repo, from_oid, to_oid)?;
-
-    Ok(Box::new(CommitWalkerIter {
-        repo: &repo.inner,
-        revwalk,
-        to_commit_oid,
-        done: false,
-    }))
 }
 
 struct CommitWalkerIter<'a> {
@@ -118,17 +294,6 @@ impl<'a> Iterator for CommitWalkerIter<'a> {
             Err(err) => Err(anyhow::Error::from(err)),
         })
     }
-}
-
-pub(super) fn list_commits(
-    repo: &Git2Repo,
-    from_oid: &Oid,
-    to_oid: &Oid,
-) -> Result<Vec<CommitInfo>> {
-    list_oids(repo, from_oid, to_oid)?
-        .iter()
-        .map(|oid| commit_info_from(&repo.inner.find_commit(git2::Oid::from(oid))?))
-        .collect()
 }
 
 /// The commits [`list_commits`] lists, by OID alone: from `from_oid` back to
@@ -170,25 +335,6 @@ fn commit_trees<'a>(
     };
 
     Ok((commit, new_tree, parent_tree))
-}
-
-pub(super) fn commit_diff(repo: &Git2Repo, oid: &Oid, context_lines: u32) -> Result<CommitDiff> {
-    let (commit, new_tree, parent_tree) = commit_trees(repo, oid)?;
-
-    let mut opts = git2::DiffOptions::new();
-    opts.context_lines(context_lines);
-    let diff = diff_trees(repo, parent_tree.as_ref(), &new_tree, &mut opts)?;
-
-    extract_commit_diff(&diff, &commit)
-}
-
-pub(super) fn commit_diff_for_fragmap(repo: &Git2Repo, oid: &Oid) -> Result<CommitDiff> {
-    let (commit, new_tree, parent_tree) = commit_trees(repo, oid)?;
-
-    let mut opts = fragmap_diff_opts();
-    let diff = diff_trees(repo, parent_tree.as_ref(), &new_tree, &mut opts)?;
-
-    extract_commit_diff(&diff, &commit)
 }
 
 /// A commit's diff from `old` to `new`, renames paired. The detail view, the
@@ -262,21 +408,6 @@ fn build_synthetic_diff(
     }))
 }
 
-/// Staged changes (index vs HEAD) with `context_lines` of context, for the
-/// detail view.
-pub(super) fn staged_diff(repo: &Git2Repo, context_lines: u32) -> Result<Option<CommitDiff>> {
-    let mut opts = git2::DiffOptions::new();
-    opts.context_lines(context_lines);
-    let diff = diff_head_to_index(repo, &mut opts)?;
-    build_synthetic_diff(&diff, VirtualOid::Staged, "(staged changes)")
-}
-
-/// Staged changes with 0-context tight spans, for the fragmap matrix.
-pub(super) fn staged_diff_for_fragmap(repo: &Git2Repo) -> Result<Option<CommitDiff>> {
-    let diff = diff_head_to_index(repo, &mut fragmap_diff_opts())?;
-    build_synthetic_diff(&diff, VirtualOid::Staged, "(staged changes)")
-}
-
 /// The staged changes, renames paired as `diff_trees` pairs them, so the row
 /// reads as the commit made from it will.
 fn diff_head_to_index<'r>(
@@ -289,77 +420,6 @@ fn diff_head_to_index<'r>(
         .diff_tree_to_index(head.as_ref(), None, Some(opts))?;
     pair_deletions_with_additions(&mut diff)?;
     Ok(diff)
-}
-
-/// Unstaged changes (workdir vs index) with `context_lines` of context, for the
-/// detail view.
-pub(super) fn unstaged_diff(repo: &Git2Repo, context_lines: u32) -> Result<Option<CommitDiff>> {
-    let mut opts = git2::DiffOptions::new();
-    opts.context_lines(context_lines);
-    let diff = repo.inner.diff_index_to_workdir(None, Some(&mut opts))?;
-    build_synthetic_diff(&diff, VirtualOid::Unstaged, "(unstaged changes)")
-}
-
-/// Unstaged changes with 0-context tight spans, for the fragmap matrix.
-pub(super) fn unstaged_diff_for_fragmap(repo: &Git2Repo) -> Result<Option<CommitDiff>> {
-    let mut opts = fragmap_diff_opts();
-    let diff = repo.inner.diff_index_to_workdir(None, Some(&mut opts))?;
-    build_synthetic_diff(&diff, VirtualOid::Unstaged, "(unstaged changes)")
-}
-
-pub(super) fn workdir(repo: &Git2Repo) -> Option<std::path::PathBuf> {
-    repo.inner.workdir().map(|p| p.to_path_buf())
-}
-
-pub(super) fn read_index_stage(
-    repo: &Git2Repo,
-    path: &std::path::Path,
-    stage: i32,
-) -> Result<Option<Vec<u8>>> {
-    let mut index = repo.inner.index().context("failed to read index")?;
-    index
-        .read(true)
-        .context("failed to refresh index from disk")?;
-    let Some(entry) = index.get_path(path, stage) else {
-        return Ok(None);
-    };
-    let blob = repo
-        .inner
-        .find_blob(entry.id)
-        .context("failed to find blob for index stage")?;
-    Ok(Some(blob.content().to_vec()))
-}
-
-pub(super) fn get_config_string(repo: &Git2Repo, key: &str) -> Result<Option<String>> {
-    let config = repo.inner.config()?;
-    match config.get_string(key) {
-        Ok(value) => Ok(Some(value)),
-        Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
-    }
-}
-
-pub(super) fn default_branch(repo: &Git2Repo) -> Result<Option<String>> {
-    let reference = match repo.inner.find_reference(ORIGIN_HEAD_REF) {
-        Ok(reference) => reference,
-        Err(err) if err.code() == git2::ErrorCode::NotFound => return Ok(None),
-        Err(err) => return Err(err.into()),
-    };
-    let target = reference.symbolic_target()?;
-    Ok(target.and_then(|value| value.strip_prefix("refs/remotes/").map(str::to_string)))
-}
-
-pub(super) fn has_reference(repo: &Git2Repo, full_name: &str) -> Result<bool> {
-    // A symbolic ref whose target is gone is found but names nothing.
-    match repo
-        .inner
-        .find_reference(full_name)
-        .and_then(|reference| reference.resolve())
-    {
-        Ok(_) => Ok(true),
-        Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(false),
-        Err(err) => Err(err.into()),
-    }
 }
 
 /// List local and remote-tracking branch names plus tag names, for shell
@@ -383,19 +443,6 @@ pub(super) fn list_ref_names(repo: &Git2Repo) -> Result<Vec<String>> {
     }
 
     Ok(names)
-}
-
-pub(super) fn root_commit_oid(repo: &Git2Repo) -> Result<Oid> {
-    let mut revwalk = repo.inner.revwalk()?;
-    revwalk.push_head()?;
-    for oid_result in revwalk {
-        let oid = oid_result?;
-        let commit = repo.inner.find_commit(oid)?;
-        if commit.parent_count() == 0 {
-            return Ok(Oid::from(oid));
-        }
-    }
-    anyhow::bail!("No root commit found reachable from HEAD")
 }
 
 /// Build the display-side view of a commit.

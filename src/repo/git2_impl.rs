@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use anyhow::{Context, Result};
-use bstr::{BStr, BString};
+use bstr::BStr;
 use std::path::{Path, PathBuf};
 
 use crate::fragmap::FragMapProgress;
-use crate::{CommitDiff, CommitInfo, Oid, app::SquashMode};
+use crate::{Oid, app::SquashMode};
 
 use super::{RepoRead, RepoWrite};
 
@@ -161,125 +161,6 @@ impl Git2Repo {
             .write()
             .context("failed to write index after staging")?;
         Ok(())
-    }
-}
-
-impl RepoRead for Git2Repo {
-    fn head_oid(&self) -> Result<Oid> {
-        reads::head_oid(self)
-    }
-
-    fn head_branch(&self) -> Result<String> {
-        self.current_branch_refname()
-    }
-
-    fn find_reference_point(&self, commit_ish: &str) -> Result<Oid> {
-        reads::find_reference_point(self, commit_ish)
-    }
-
-    fn list_commits(&self, from_oid: &Oid, to_oid: &Oid) -> Result<Vec<CommitInfo>> {
-        reads::list_commits(self, from_oid, to_oid)
-    }
-
-    fn commit_message_bytes(&self, commit_oid: &Oid) -> Result<BString> {
-        Ok(self
-            .inner
-            .find_commit(git2::Oid::from(commit_oid))
-            .context("failed to read the commit")?
-            .message_bytes()
-            .into())
-    }
-
-    fn commit_diff(&self, oid: &Oid, context_lines: u32) -> Result<CommitDiff> {
-        reads::commit_diff(self, oid, context_lines)
-    }
-
-    fn commit_diff_for_fragmap(&self, oid: &Oid) -> Result<CommitDiff> {
-        reads::commit_diff_for_fragmap(self, oid)
-    }
-
-    fn staged_diff(&self, context_lines: u32) -> Result<Option<CommitDiff>> {
-        reads::staged_diff(self, context_lines)
-    }
-
-    fn staged_diff_for_fragmap(&self) -> Result<Option<CommitDiff>> {
-        reads::staged_diff_for_fragmap(self)
-    }
-
-    fn unstaged_diff(&self, context_lines: u32) -> Result<Option<CommitDiff>> {
-        reads::unstaged_diff(self, context_lines)
-    }
-
-    fn unstaged_diff_for_fragmap(&self) -> Result<Option<CommitDiff>> {
-        reads::unstaged_diff_for_fragmap(self)
-    }
-
-    fn get_config_string(&self, key: &str) -> Result<Option<String>> {
-        reads::get_config_string(self, key)
-    }
-
-    fn workdir(&self) -> Option<std::path::PathBuf> {
-        reads::workdir(self)
-    }
-
-    fn is_worktree_dirty(&self) -> Result<bool> {
-        // Calls the inherent `Git2Repo::is_worktree_dirty` (inherent methods
-        // take resolution priority over trait methods), not itself.
-        Git2Repo::is_worktree_dirty(self)
-    }
-
-    fn read_index_stage(&self, path: &Path, stage: i32) -> Result<Option<Vec<u8>>> {
-        reads::read_index_stage(self, path, stage)
-    }
-
-    fn read_conflicting_files(&self) -> Vec<PathBuf> {
-        conflict::read_conflicting_files(self)
-    }
-
-    fn root_commit_oid(&self) -> Result<Oid> {
-        reads::root_commit_oid(self)
-    }
-
-    fn default_branch(&self) -> Result<Option<String>> {
-        reads::default_branch(self)
-    }
-
-    fn has_reference(&self, full_name: &str) -> Result<bool> {
-        reads::has_reference(self, full_name)
-    }
-
-    fn commit_walker<'a>(
-        &'a self,
-        from_oid: &Oid,
-        to_oid: &Oid,
-    ) -> Result<Box<dyn Iterator<Item = Result<CommitInfo>> + 'a>> {
-        reads::commit_walker(self, from_oid, to_oid)
-    }
-
-    fn count_split_per_file(&self, commit_oid: &Oid) -> Result<usize> {
-        split_op::count_split_per_file(self, commit_oid)
-    }
-
-    fn count_split_per_hunk(&self, commit_oid: &Oid) -> Result<usize> {
-        split_op::count_split_per_hunk(self, commit_oid)
-    }
-
-    fn count_split_per_hunk_group(
-        &self,
-        commit_oid: &Oid,
-        head_oid: &Oid,
-        reference_oid: &Oid,
-        progress: &mut dyn FnMut(FragMapProgress) -> bool,
-    ) -> Result<usize> {
-        split_op::count_split_per_hunk_group(self, commit_oid, head_oid, reference_oid, progress)
-    }
-
-    fn pending_undo_skips_autostash(&self) -> Result<bool> {
-        journal::pending_undo_skips_autostash(self)
-    }
-
-    fn pending_redo_skips_autostash(&self) -> Result<bool> {
-        journal::pending_redo_skips_autostash(self)
     }
 }
 
@@ -514,7 +395,7 @@ impl RepoWrite for Git2Repo {
     }
 
     fn commit_staged(&mut self, message: &BStr) -> Result<super::CommitOutcome> {
-        let before = reads::head_oid(self)?;
+        let before = self.head_oid()?;
         match commit_staged_op::commit_staged(self, message)? {
             None => Ok(super::CommitOutcome::NothingStaged),
             Some(after) => {
@@ -635,7 +516,7 @@ impl RepoWrite for Git2Repo {
         if let Some(super::InProgress::Conflict(state)) = journal::in_progress(self)? {
             self.refuse_if_conflict_branch_moved(&state)?;
         }
-        let resumed_from = reads::head_oid(self)?;
+        let resumed_from = self.head_oid()?;
         if let Some(autofixup_ctx) = autofixup_context {
             let outcome = autofixup_op::continue_autofixup_after_squash_finalize(
                 self,
