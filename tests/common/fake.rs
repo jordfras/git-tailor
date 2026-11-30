@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use anyhow::{Result, anyhow};
-use git_tailor::{CommitDiff, CommitInfo, Oid, repo::RepoRead};
+use git_tailor::{
+    CommitDiff, CommitInfo, Oid,
+    repo::{CommitRange, RepoRead},
+};
 use std::cell::Cell;
 
 /// Builder for a configurable [`StubRepo`].
@@ -176,8 +179,7 @@ impl RepoRead for StubRepo {
     fn count_split_per_hunk_group(
         &self,
         _: &Oid,
-        _: &Oid,
-        _: &Oid,
+        _: CommitRange<'_>,
         _: &mut dyn FnMut(git_tailor::fragmap::FragMapProgress) -> bool,
     ) -> Result<usize> {
         unimplemented!()

@@ -57,8 +57,10 @@ fn split_per_hunk_group_multi_path_two_groups() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -145,8 +147,10 @@ fn split_per_hunk_group_multi_path_three_groups() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -201,8 +205,10 @@ fn split_per_hunk_group_four_way_single_hunk() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -213,8 +219,10 @@ fn split_per_hunk_group_four_way_single_hunk() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -273,8 +281,10 @@ fn split_multi_path_last_piece_has_original_tree() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();

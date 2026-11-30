@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::fragmap::FragMapProgress;
 use crate::{Oid, app::SquashMode};
 
-use super::{RepoRead, RepoWrite};
+use super::{CommitRange, RepoRead, RepoWrite};
 
 /// Convert a libgit2 OID into our domain `Oid` type.
 impl From<git2::Oid> for Oid {
@@ -189,20 +189,13 @@ impl RepoWrite for Git2Repo {
     fn split_commit_per_hunk_group(
         &mut self,
         commit_oid: &Oid,
-        head_oid: &Oid,
-        reference_oid: &Oid,
+        range: CommitRange<'_>,
         progress: &mut dyn FnMut(FragMapProgress) -> bool,
     ) -> Result<()> {
-        self.refuse_if_cannot_start(head_oid)?;
-        self.refuse_rewriting_from(commit_oid, head_oid)?;
-        let outcome = split_op::split_commit_per_hunk_group(
-            self,
-            commit_oid,
-            head_oid,
-            reference_oid,
-            progress,
-        );
-        self.record_unit_undo("Split", head_oid, outcome)
+        self.refuse_if_cannot_start(range.head)?;
+        self.refuse_rewriting_from(commit_oid, range.head)?;
+        let outcome = split_op::split_commit_per_hunk_group(self, commit_oid, range, progress);
+        self.record_unit_undo("Split", range.head, outcome)
     }
 
     fn split_commit_out_files(
@@ -556,15 +549,13 @@ impl RepoWrite for Git2Repo {
 
     fn autofixup(
         &mut self,
-        head_oid: &Oid,
-        reference_oid: &Oid,
+        range: CommitRange<'_>,
         pairs: &[crate::autofixup::AutofixupPair],
         message_overrides: &crate::autofixup::MessageOverrides,
     ) -> Result<super::RebaseOutcome> {
-        self.refuse_if_cannot_start(head_oid)?;
-        let outcome =
-            autofixup_op::autofixup(self, head_oid, reference_oid, pairs, message_overrides);
-        self.journaled(Rewrite::from_tip(autofixup_op::LABEL, head_oid), outcome)
+        self.refuse_if_cannot_start(range.head)?;
+        let outcome = autofixup_op::autofixup(self, range, pairs, message_overrides);
+        self.journaled(Rewrite::from_tip(autofixup_op::LABEL, range.head), outcome)
     }
 }
 

@@ -21,7 +21,9 @@
 use bstr::BStr;
 use git_tailor::Oid;
 use git_tailor::app::SquashMode;
-use git_tailor::repo::{ConflictState, RebaseOutcome, RepoRead, RepoWrite, SquashContext};
+use git_tailor::repo::{
+    CommitRange, ConflictState, RebaseOutcome, RepoRead, RepoWrite, SquashContext,
+};
 use git_tailor::{CommitDiff, CommitInfo};
 
 /// Minimal `GitRepo` stub for testing terminal-free binary-crate helpers.
@@ -335,8 +337,7 @@ impl RepoRead for MockRepo {
     fn count_split_per_hunk_group(
         &self,
         _: &Oid,
-        _: &Oid,
-        _: &Oid,
+        _: CommitRange<'_>,
         progress: &mut dyn FnMut(git_tailor::fragmap::FragMapProgress) -> bool,
     ) -> anyhow::Result<usize> {
         let go_on = progress(git_tailor::fragmap::FragMapProgress::ClusteringFile {
@@ -563,8 +564,7 @@ impl RepoWrite for MockRepo {
     fn split_commit_per_hunk_group(
         &mut self,
         _: &Oid,
-        _: &Oid,
-        _: &Oid,
+        _: CommitRange<'_>,
         _: &mut dyn FnMut(git_tailor::fragmap::FragMapProgress) -> bool,
     ) -> anyhow::Result<()> {
         unimplemented!()
@@ -637,12 +637,11 @@ impl RepoWrite for MockRepo {
     }
     fn autofixup(
         &mut self,
-        head: &Oid,
-        _: &Oid,
+        range: CommitRange<'_>,
         _: &[git_tailor::autofixup::AutofixupPair],
         _: &git_tailor::autofixup::MessageOverrides,
     ) -> anyhow::Result<RebaseOutcome> {
-        self.handed_tip = Some(head.clone());
+        self.handed_tip = Some(range.head.clone());
         if self.autofixup_conflicts {
             return Ok(RebaseOutcome::Conflict(Box::new(ConflictState {
                 operation_label: "Squash".to_string(),

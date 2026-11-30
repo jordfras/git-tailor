@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use super::{Git2Repo, conflict, journal, split_op};
 use crate::fragmap::FragMapProgress;
-use crate::repo::RepoRead;
+use crate::repo::{CommitRange, RepoRead};
 
 const ORIGIN_HEAD_REF: &str = "refs/remotes/origin/HEAD";
 use crate::{CommitDiff, CommitInfo, DiffLine, DiffLineKind, FileDiff, Hunk, Oid, VirtualOid};
@@ -226,11 +226,10 @@ impl RepoRead for Git2Repo {
     fn count_split_per_hunk_group(
         &self,
         commit_oid: &Oid,
-        head_oid: &Oid,
-        reference_oid: &Oid,
+        range: CommitRange<'_>,
         progress: &mut dyn FnMut(FragMapProgress) -> bool,
     ) -> Result<usize> {
-        split_op::count_split_per_hunk_group(self, commit_oid, head_oid, reference_oid, progress)
+        split_op::count_split_per_hunk_group(self, commit_oid, range, progress)
     }
 
     fn pending_undo_skips_autostash(&self) -> Result<bool> {

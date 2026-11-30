@@ -33,8 +33,10 @@ fn split_per_hunk_group_two_groups_shared_context() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -100,8 +102,10 @@ fn split_per_hunk_group_three_commits_two_groups() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -174,8 +178,10 @@ fn split_per_hunk_group_one_hunk_spanning_two_columns() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -186,8 +192,10 @@ fn split_per_hunk_group_one_hunk_spanning_two_columns() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -231,8 +239,10 @@ fn split_per_hunk_group_keeps_a_mixed_relation_hunk_whole() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -243,8 +253,10 @@ fn split_per_hunk_group_keeps_a_mixed_relation_hunk_whole() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -290,8 +302,10 @@ fn split_per_hunk_group_one_hunk_partially_consumed_across_a_gap_commit() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -302,8 +316,10 @@ fn split_per_hunk_group_one_hunk_partially_consumed_across_a_gap_commit() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -354,8 +370,10 @@ fn split_per_hunk_group_cross_related_lines_yield_fewer_commits_than_columns() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -366,8 +384,10 @@ fn split_per_hunk_group_cross_related_lines_yield_fewer_commits_than_columns() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -416,8 +436,10 @@ fn split_per_hunk_group_sandwiched_relation_is_still_splittable() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -428,8 +450,10 @@ fn split_per_hunk_group_sandwiched_relation_is_still_splittable() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -477,8 +501,10 @@ fn split_per_hunk_group_refuses_single_group() {
 
     let result = git_repo.split_commit_per_hunk_group(
         &Oid::from(only_one_group),
-        &head_oid,
-        &Oid::from(base),
+        CommitRange {
+            head: &head_oid,
+            reference: &Oid::from(base),
+        },
         &mut |_| true,
     );
     assert!(
@@ -562,8 +588,10 @@ fn split_per_hunk_group_preserves_commit_message_body() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -596,8 +624,10 @@ fn split_per_hunk_group_last_piece_has_original_tree() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -636,8 +666,10 @@ fn split_per_hunk_group_insertions_into_two_files() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -647,8 +679,10 @@ fn split_per_hunk_group_insertions_into_two_files() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -697,8 +731,10 @@ fn split_per_hunk_group_refuses_insertions_sharing_one_column() {
 
     let result = git_repo.split_commit_per_hunk_group(
         &Oid::from(to_split),
-        &head_oid,
-        &Oid::from(base),
+        CommitRange {
+            head: &head_oid,
+            reference: &Oid::from(base),
+        },
         &mut |_| true,
     );
     let msg = result
@@ -748,8 +784,10 @@ fn split_per_hunk_group_keeps_paths_a_single_invalid_byte_apart_separate() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -798,8 +836,10 @@ fn split_per_hunk_group_keeps_a_file_added_where_another_was_renamed_from_apart(
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &Oid::from(later),
-            &Oid::from(base),
+            CommitRange {
+                head: &Oid::from(later),
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -825,8 +865,10 @@ fn count_split_per_hunk_group_stops_when_progress_asks_it_to() {
         .git_repo()
         .count_split_per_hunk_group(
             &Oid::from(to_split),
-            &Oid::from(to_split),
-            &Oid::from(base),
+            CommitRange {
+                head: &Oid::from(to_split),
+                reference: &Oid::from(base),
+            },
             &mut |_| false,
         )
         .unwrap_err();

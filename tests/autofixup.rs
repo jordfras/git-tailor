@@ -250,7 +250,14 @@ fn a_plan_naming_a_commit_outside_the_range_is_refused() {
         mode: git_tailor::app::SquashMode::Fixup,
     };
 
-    let result = git_repo.autofixup(&head_oid, &Oid::from(base), &[pair], &Default::default());
+    let result = git_repo.autofixup(
+        CommitRange {
+            head: &head_oid,
+            reference: &Oid::from(base),
+        },
+        &[pair],
+        &Default::default(),
+    );
     assert!(result.is_err(), "expected an error, got {result:?}");
 }
 

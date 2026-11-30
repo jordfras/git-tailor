@@ -32,18 +32,18 @@ use super::{conflict, reads, squash_op};
 use crate::Oid;
 use crate::app::SquashMode;
 use crate::autofixup::{AutofixupPair, BatchPlan, MessageOverrides};
+use crate::repo::CommitRange;
 
 /// What the batch is called in its undo entry, its conflicts and its reflog.
 pub(super) const LABEL: &str = "Autofixup";
 
 pub(super) fn autofixup(
     repo: &mut Git2Repo,
-    head_oid: &Oid,
-    reference_oid: &Oid,
+    range: CommitRange<'_>,
     pairs: &[AutofixupPair],
     message_overrides: &MessageOverrides,
 ) -> Result<RebaseOutcome> {
-    let plan = BatchPlan::new(reads::list_oids(repo, head_oid, reference_oid)?, pairs)?;
+    let plan = BatchPlan::new(reads::list_oids(repo, range.head, range.reference)?, pairs)?;
     // The pairs are squashed one at a time, so a refusal part-way would stop
     // the batch with the earlier ones landed. Every pair rewrites from its
     // target up, so the oldest target covers the whole batch.
@@ -51,15 +51,15 @@ pub(super) fn autofixup(
         let oldest = plan.planned_oid(oldest);
         // Not the in-place variant: a step finds its commits by their place on
         // one line of history, so the oldest target may not be a merge either.
-        repo.refuse_rewriting_from(oldest, head_oid)?;
+        repo.refuse_rewriting_from(oldest, range.head)?;
     }
     let ctx = AutofixupContext {
-        reference_oid: reference_oid.clone(),
+        reference_oid: range.reference.clone(),
         message_overrides: message_overrides.clone(),
         plan: Some(plan),
         landed: 0,
     };
-    run_batch(repo, head_oid, ctx)
+    run_batch(repo, range.head, ctx)
 }
 
 /// Resume an in-progress autofixup batch through a *descendant* conflict
