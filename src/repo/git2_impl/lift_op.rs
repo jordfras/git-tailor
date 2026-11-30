@@ -32,8 +32,9 @@
 
 use anyhow::{Context, Result};
 
+use super::Git2Repo;
 use super::journal;
-use super::{Git2Repo, WorktreeReset};
+use super::worktree_write::WorktreeReset;
 use crate::Oid;
 use crate::repo::{ConflictState, InProgress, LiftedRow, RebaseOutcome, WorktreeSource};
 
@@ -172,7 +173,7 @@ fn leaves_changes_to_park(
         Some(&repo.inner.find_tree(worktree_tree)?),
         None,
     )?;
-    Ok(super::has_real_changes(&diff))
+    Ok(super::worktree_write::has_real_changes(&diff))
 }
 
 /// Move the branch onto the temporary commit, leaving the index describing what

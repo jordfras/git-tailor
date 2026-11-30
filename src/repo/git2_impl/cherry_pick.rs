@@ -126,7 +126,7 @@ impl Git2Repo {
         for oid in self.first_parent_line(stop, head)? {
             let oid = oid?;
             if self.inner.find_commit(oid)?.parent_count() > 1 {
-                return Err(super::merge_refusal(oid));
+                return Err(super::guards::merge_refusal(oid));
             }
             oids.push(oid);
         }
