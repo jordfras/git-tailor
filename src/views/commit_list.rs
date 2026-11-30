@@ -21,7 +21,7 @@ pub use search::handle_search_event;
 use super::hunk_groups;
 use crate::VirtualOid;
 use crate::app::search::SearchDirection;
-use crate::app::{AppAction, AppMode, AppState, KeyCommand, SquashMode, StatusKind};
+use crate::app::{AppAction, AppMode, AppState, KeyCommand, SquashMode, StatusKind, is_noop_move};
 use crate::fragmap::{CommitPos, TouchKind};
 use crate::views::palette::Colors;
 use ratatui::{
@@ -512,7 +512,7 @@ fn reserves_move_separator_row(mode: &AppMode) -> bool {
         AppMode::MoveSelect {
             source_index,
             insert_before,
-        } => insert_before != source_index && insert_before != source_index + 1,
+        } => !is_noop_move(source_index, insert_before),
         _ => false,
     }
 }
@@ -744,8 +744,7 @@ fn build_rows<'a>(app: &AppState, layout: &LayoutInfo) -> Vec<Row<'a>> {
         // Insert separator row before this commit if this is the insertion point.
         if let Some((source_index, insert_before)) = move_info
             && commit_idx_in_fragmap == insert_before
-            && insert_before != source_index
-            && insert_before != source_index + 1
+            && !is_noop_move(source_index, insert_before)
         {
             rows.push(build_move_separator_row(app, layout, source_index));
         }
@@ -817,8 +816,7 @@ fn build_rows<'a>(app: &AppState, layout: &LayoutInfo) -> Vec<Row<'a>> {
         let last_visible_idx = layout.scroll_offset + visible_commits.len();
         if insert_before >= last_visible_idx
             && insert_before == app.list.rows().len()
-            && insert_before != source_index
-            && insert_before != source_index + 1
+            && !is_noop_move(source_index, insert_before)
         {
             rows.push(build_move_separator_row(app, layout, source_index));
         }

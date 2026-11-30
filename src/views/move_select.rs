@@ -15,7 +15,7 @@
 // Move commit target selection — key handling only; rendering is done via
 // the commit list (separator row injection + footer).
 
-use crate::app::{AppAction, AppMode, AppState, KeyCommand};
+use crate::app::{AppAction, AppMode, AppState, KeyCommand, is_noop_move};
 
 /// Handle an action while in MoveSelect mode.
 ///
@@ -55,8 +55,7 @@ pub fn handle_key(action: KeyCommand, app: &mut AppState) -> AppAction {
 
     match action {
         KeyCommand::Confirm => {
-            let is_noop = |pos: usize| pos == source_index || pos == source_index + 1;
-            if is_noop(insert_before) {
+            if is_noop_move(source_index, insert_before) {
                 app.set_error_message("Commit is already at this position");
                 return AppAction::Handled;
             }
@@ -112,8 +111,6 @@ pub fn handle_key(action: KeyCommand, app: &mut AppState) -> AppAction {
 /// slots (source_index and source_index + 1). `up` means toward lower indices;
 /// the caller has already resolved the display order.
 fn advance_insert(pos: usize, source_index: usize, max: usize, step: usize, up: bool) -> usize {
-    let is_noop = |p: usize| p == source_index || p == source_index + 1;
-
     let mut next = if up {
         pos.saturating_sub(step)
     } else {
@@ -122,7 +119,7 @@ fn advance_insert(pos: usize, source_index: usize, max: usize, step: usize, up: 
 
     // Skip noop positions (at most two consecutive: source and source+1)
     for _ in 0..2 {
-        if is_noop(next) {
+        if is_noop_move(source_index, next) {
             next = if up {
                 next.saturating_sub(1)
             } else {
@@ -132,7 +129,11 @@ fn advance_insert(pos: usize, source_index: usize, max: usize, step: usize, up: 
     }
 
     // If still on a noop, no valid move exists — stay put
-    if is_noop(next) { pos } else { next }
+    if is_noop_move(source_index, next) {
+        pos
+    } else {
+        next
+    }
 }
 
 /// The `selection_index` that keeps the move separator on screen: one visual

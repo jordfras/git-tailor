@@ -366,6 +366,12 @@ pub enum AppMode {
     Help(Box<AppMode>),
 }
 
+/// Whether inserting the commit at `source_index` before `insert_before`
+/// leaves it where it is: right before itself, or right after.
+pub fn is_noop_move(source_index: usize, insert_before: usize) -> bool {
+    insert_before == source_index || insert_before == source_index + 1
+}
+
 impl AppMode {
     /// For overlay modes, return the base view that should be rendered
     /// underneath. Returns `None` for base views (CommitList, CommitDetail).
