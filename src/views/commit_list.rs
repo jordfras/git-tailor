@@ -666,6 +666,27 @@ impl Focus {
         }
     }
 
+    /// The text style a row's role decides outright, before its fragmap
+    /// relation to the focused commit gets a say.
+    fn role_style(self, commit_idx: usize, is_selected: bool, is_synthetic: bool) -> Option<Style> {
+        match self {
+            Focus::Squash { source_idx } if commit_idx == source_idx => {
+                Some(Style::new().fg(Color::White))
+            }
+            // Later commits are out of reach, and a working-tree row is not
+            // something another row's changes can be folded into.
+            Focus::Squash { source_idx } if commit_idx > source_idx || is_synthetic => {
+                Some(Style::new().fg(Color::DarkGray))
+            }
+            Focus::Move { source_idx, .. } if commit_idx == source_idx => {
+                Some(Style::new().fg(Color::DarkGray))
+            }
+            Focus::Normal if is_selected => Some(Style::default()),
+            _ if is_synthetic => Some(Style::new().fg(COLOR_SYNTHETIC_LABEL)),
+            _ => None,
+        }
+    }
+
     /// Where the move separator row goes, unless the position would leave
     /// the commit where it is.
     fn move_separator(self) -> Option<usize> {
@@ -675,58 +696,6 @@ impl Focus {
                 insert_before,
             } if !is_noop_move(source_idx, insert_before) => Some(insert_before),
             _ => None,
-        }
-    }
-}
-
-/// Compute the foreground/text style for a single commit row.
-fn row_text_style(
-    app: &AppState,
-    focus: Focus,
-    commit_idx: usize,
-    is_selected: bool,
-    is_synthetic: bool,
-) -> Style {
-    match focus {
-        Focus::Squash { source_idx } => {
-            if commit_idx == source_idx {
-                Style::new().fg(Color::White)
-            // Later commits are out of reach, and a working-tree row is not
-            // something another row's changes can be folded into.
-            } else if commit_idx > source_idx || is_synthetic {
-                Style::new().fg(Color::DarkGray)
-            } else if let Some(ref fm) = app.fragmap {
-                hunk_groups::commit_text_style(fm, source_idx, commit_idx, app.theme.as_theme())
-            } else {
-                Style::default()
-            }
-        }
-        Focus::Move { source_idx, .. } => {
-            if commit_idx == source_idx {
-                Style::new().fg(Color::DarkGray)
-            } else if is_synthetic {
-                Style::new().fg(COLOR_SYNTHETIC_LABEL)
-            } else if let Some(ref fm) = app.fragmap {
-                hunk_groups::commit_text_style(fm, source_idx, commit_idx, app.theme.as_theme())
-            } else {
-                Style::default()
-            }
-        }
-        Focus::Normal => {
-            if is_selected {
-                Style::default()
-            } else if is_synthetic {
-                Style::new().fg(COLOR_SYNTHETIC_LABEL)
-            } else if let Some(ref fm) = app.fragmap {
-                hunk_groups::commit_text_style(
-                    fm,
-                    app.list.selection_index,
-                    commit_idx,
-                    app.theme.as_theme(),
-                )
-            } else {
-                Style::default()
-            }
         }
     }
 }
@@ -788,9 +757,7 @@ impl RowBuilder<'_> {
         // tracks the separator, not the scroll anchor.
         let is_selected = !matches!(self.focus, Focus::Move { .. })
             && visual_index == self.layout.visual_selection;
-        let text_style = row_text_style(
-            app,
-            self.focus,
+        let text_style = self.text_style(
             commit_idx_in_fragmap,
             is_selected,
             commit.oid.is_synthetic(),
@@ -828,6 +795,20 @@ impl RowBuilder<'_> {
             ));
         }
         Row::new(cells)
+    }
+
+    /// The text style of a commit row before its highlight: what its role
+    /// decides, or else how its fragmap relates it to the focused commit.
+    fn text_style(&self, commit_idx: usize, is_selected: bool, is_synthetic: bool) -> Style {
+        let app = self.app;
+        self.focus
+            .role_style(commit_idx, is_selected, is_synthetic)
+            .unwrap_or_else(|| {
+                let anchor = self.focus.source().unwrap_or(app.list.selection_index);
+                app.fragmap.as_ref().map_or(Style::default(), |fm| {
+                    hunk_groups::commit_text_style(fm, anchor, commit_idx, app.theme.as_theme())
+                })
+            })
     }
 
     /// The source of a squash or move gets a teal background; the selection
