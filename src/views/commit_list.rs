@@ -21,7 +21,7 @@ pub use search::handle_search_event;
 use super::hunk_groups;
 use crate::VirtualOid;
 use crate::app::search::SearchDirection;
-use crate::app::{AppAction, AppMode, AppState, KeyCommand, SquashMode, StatusKind, is_noop_move};
+use crate::app::{AppAction, AppMode, AppState, KeyCommand, StatusKind, is_noop_move};
 use crate::fragmap::{CommitPos, TouchKind};
 use crate::views::palette::Colors;
 use ratatui::{
@@ -882,45 +882,38 @@ pub fn render_footer(frame: &mut Frame, app: &AppState, area: Rect) {
         return;
     }
     if let Some(msg) = &app.status.message {
-        let (fg, bg) = match app.status.kind {
-            StatusKind::Success => (Color::White, Color::Green),
-            StatusKind::Error => (Color::White, Color::Red),
-            StatusKind::Notice => (Color::White, Color::Blue),
-        };
-        let style = app.colors.resolve_style(Style::new().fg(fg).bg(bg));
-        frame.render_widget(Paragraph::new("").style(style), area);
-        let text_area = Rect {
-            x: area.x + 1,
-            width: status_text_width(area),
-            ..area
-        };
-        let footer = status_paragraph(msg).style(style);
-        let clipped = footer.line_count(text_area.width) > usize::from(text_area.height);
-        frame.render_widget(footer, text_area);
-        if clipped && !text_area.is_empty() {
-            mark_cut_off(frame.buffer_mut(), text_area);
-        }
-        return;
+        render_status_footer(frame, app, msg, area);
+    } else if let Some(footer) = ActionFooter::for_mode(&app.mode) {
+        render_action_footer(frame, app, area, &footer);
+    } else {
+        render_position_footer(frame, app, area);
     }
+}
 
-    if let AppMode::SquashSelect {
-        source_index,
-        squash_mode,
-    } = app.mode
-    {
-        render_squash_footer(frame, app, area, source_index, squash_mode);
-        return;
+fn render_status_footer(frame: &mut Frame, app: &AppState, msg: &str, area: Rect) {
+    let (fg, bg) = match app.status.kind {
+        StatusKind::Success => (Color::White, Color::Green),
+        StatusKind::Error => (Color::White, Color::Red),
+        StatusKind::Notice => (Color::White, Color::Blue),
+    };
+    let style = app.colors.resolve_style(Style::new().fg(fg).bg(bg));
+    frame.render_widget(Paragraph::new("").style(style), area);
+    let text_area = Rect {
+        x: area.x + 1,
+        width: status_text_width(area),
+        ..area
+    };
+    let footer = status_paragraph(msg).style(style);
+    let clipped = footer.line_count(text_area.width) > usize::from(text_area.height);
+    frame.render_widget(footer, text_area);
+    if clipped && !text_area.is_empty() {
+        mark_cut_off(frame.buffer_mut(), text_area);
     }
+}
 
-    if let AppMode::MoveSelect {
-        source_index,
-        insert_before: _,
-    } = app.mode
-    {
-        render_move_footer(frame, app, area, source_index);
-        return;
-    }
-
+/// The selected commit's full SHA and position, and the help hint or an
+/// update notice.
+fn render_position_footer(frame: &mut Frame, app: &AppState, area: Rect) {
     let footer_style = app.colors.resolve_style(FOOTER_STYLE);
 
     // When the background check found a newer release, the notice takes over the
@@ -995,53 +988,54 @@ fn mark_cut_off(buf: &mut ratatui::buffer::Buffer, area: Rect) {
 const ACTION_FOOTER_STYLE: Style = Style::new().fg(Color::White).bg(Color::Cyan);
 const ACTION_FOOTER_ACCENT: Style = Style::new().fg(Color::Gray).bg(Color::Cyan);
 
-fn render_squash_footer(
-    frame: &mut Frame,
-    app: &AppState,
-    area: Rect,
+/// The footer of a squash or move being set up: what it is, the commit it
+/// takes, and the keys that finish it.
+struct ActionFooter {
+    label: &'static str,
     source_index: usize,
-    squash_mode: SquashMode,
-) {
-    render_action_footer(
-        frame,
-        app,
-        area,
-        squash_mode.label(),
-        source_index,
-        " into\u{2026}",
-        &[
-            ("n", " target \u{b7} "),
-            ("Enter", " confirm \u{b7} "),
-            ("Esc", " cancel"),
-        ],
-    );
+    /// Follows the quoted summary, such as " into…".
+    after_summary: &'static str,
+    hints: &'static [(&'static str, &'static str)],
 }
 
-fn render_move_footer(frame: &mut Frame, app: &AppState, area: Rect, source_index: usize) {
-    render_action_footer(
-        frame,
-        app,
-        area,
-        "Move",
-        source_index,
-        "",
-        &[
-            ("\u{2191}/\u{2193}", " pick position \u{b7} "),
-            ("Enter", " confirm \u{b7} "),
-            ("Esc", " cancel"),
-        ],
-    );
+impl ActionFooter {
+    fn for_mode(mode: &AppMode) -> Option<Self> {
+        match *mode {
+            AppMode::SquashSelect {
+                source_index,
+                squash_mode,
+            } => Some(ActionFooter {
+                label: squash_mode.label(),
+                source_index,
+                after_summary: " into\u{2026}",
+                hints: &[
+                    ("n", " target \u{b7} "),
+                    ("Enter", " confirm \u{b7} "),
+                    ("Esc", " cancel"),
+                ],
+            }),
+            AppMode::MoveSelect { source_index, .. } => Some(ActionFooter {
+                label: "Move",
+                source_index,
+                after_summary: "",
+                hints: &[
+                    ("\u{2191}/\u{2193}", " pick position \u{b7} "),
+                    ("Enter", " confirm \u{b7} "),
+                    ("Esc", " cancel"),
+                ],
+            }),
+            _ => None,
+        }
+    }
 }
 
-fn render_action_footer(
-    frame: &mut Frame,
-    app: &AppState,
-    area: Rect,
-    label: &str,
-    source_index: usize,
-    after_summary: &str,
-    hints: &[(&str, &str)],
-) {
+fn render_action_footer(frame: &mut Frame, app: &AppState, area: Rect, footer: &ActionFooter) {
+    let &ActionFooter {
+        label,
+        source_index,
+        after_summary,
+        hints,
+    } = footer;
     let Some(source) = app.list.rows().get(source_index).map(|row| &row.commit) else {
         return;
     };
