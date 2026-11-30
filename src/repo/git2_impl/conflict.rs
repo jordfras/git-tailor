@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use super::super::{ConflictState, InProgress, RebaseOutcome, Resume};
 use super::Git2Repo;
 use super::cherry_pick::{ChainCtx, advance_and_finish};
+use super::commit_write::NewCommit;
 use crate::Oid;
 
 pub(super) fn rebase_continue(repo: &mut Git2Repo, state: &ConflictState) -> Result<RebaseOutcome> {
@@ -77,13 +78,13 @@ pub(super) fn rebase_continue(repo: &mut Git2Repo, state: &ConflictState) -> Res
         } else {
             vec![repo.inner.find_commit(tip_oid)?]
         };
-        repo.commit_preserving_message(
-            &conflicting_commit.author(),
-            conflicting_commit.message_bytes().as_bstr(),
-            conflicting_commit.message_encoding().ok().flatten(),
-            &new_tree,
-            &parents.iter().collect::<Vec<_>>(),
-        )?
+        repo.commit_preserving_message(NewCommit {
+            author: &conflicting_commit.author(),
+            message: conflicting_commit.message_bytes().as_bstr(),
+            encoding: conflicting_commit.message_encoding().ok().flatten(),
+            tree: &new_tree,
+            parents: &parents.iter().collect::<Vec<_>>(),
+        })?
     };
 
     // Continue cherry-picking remaining descendants.
@@ -168,7 +169,7 @@ fn remove_conflict_debris(
         if head_tree.get_path(path).is_ok() {
             continue;
         }
-        if super::remove_written_path(&workdir, path)? {
+        if super::worktree_write::remove_written_path(&workdir, path)? {
             remove_empty_parents(&workdir, workdir.join(path).parent());
         }
     }
@@ -196,7 +197,7 @@ fn index_paths(repo: &Git2Repo) -> Result<Vec<PathBuf>> {
     // list and its debris file would be left behind after an abort.
     let mut paths: Vec<PathBuf> = index
         .iter()
-        .map(|entry| super::bytes_to_path(&entry.path))
+        .map(|entry| crate::domain::bytes_to_path(&entry.path))
         .collect();
     paths.sort();
     paths.dedup();
@@ -252,7 +253,7 @@ pub(super) fn collect_conflict_files_from_index(index: &git2::Index) -> Vec<Path
         // stage is encoded in the high bits of flags
         let stage = (entry.flags >> 12) & 0x3;
         if stage > 0 {
-            paths.insert(super::bytes_to_path(&entry.path));
+            paths.insert(crate::domain::bytes_to_path(&entry.path));
         }
     }
     paths.into_iter().collect()
@@ -361,6 +362,9 @@ fn remove_paths_the_conflict_drops(
         if ignore_case && keep_folded.contains(&path.to_ascii_lowercase()) {
             continue;
         }
-        let _ = super::remove_written_path(workdir, &super::bytes_to_path(path));
+        let _ = super::worktree_write::remove_written_path(
+            workdir,
+            &crate::domain::bytes_to_path(path),
+        );
     }
 }

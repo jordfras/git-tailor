@@ -28,8 +28,8 @@ use super::Git2Repo;
 use super::conflict;
 use super::journal;
 use super::journal::{AutostashRecord, ParkedRow};
-use super::reads;
 use crate::Oid;
+use crate::repo::RepoRead;
 
 impl Git2Repo {
     /// Stash dirty working-tree state (staged + unstaged) when auto-stash is
@@ -82,7 +82,7 @@ impl Git2Repo {
         // Captured before the operation advances the ref, so an aborted reapply
         // can rewind here — where the stash, whose base this tip is, re-applies
         // cleanly.
-        let pre_op_tip = reads::head_oid(self)?;
+        let pre_op_tip = self.head_oid()?;
         let branch_refname = self.current_branch_refname().unwrap_or_default();
 
         let stash = self.take_stash("git-tailor: autostash")?;
@@ -372,7 +372,7 @@ impl Git2Repo {
         // runs. Checked before the apply, where the stash is still intact and
         // the user can clear the path and retry.
         let stash_tree = self.commit_tree_id(git_oid)?;
-        let current_tree = self.commit_tree_id(git2::Oid::from(&reads::head_oid(self)?))?;
+        let current_tree = self.commit_tree_id(git2::Oid::from(&self.head_oid()?))?;
         self.refuse_untracked_collisions(current_tree, stash_tree)?;
 
         // `reinstantiate_index` asks libgit2 to restore the staged/unstaged
@@ -464,7 +464,7 @@ impl Git2Repo {
         // The hard reset below moves whatever branch HEAD resolves to now; that
         // has to still be the branch this stash was taken on.
         self.refuse_if_branch_switched(&record.branch_refname)?;
-        let discarded_tip = reads::head_oid(self)?;
+        let discarded_tip = self.head_oid()?;
 
         // Scoped: the commit's borrow of `self.inner` must end before the
         // stash mutations below, which need it mutably.

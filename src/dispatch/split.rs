@@ -17,7 +17,7 @@
 use anyhow::Result;
 use git_tailor::app::{AppState, HunkPickerEntry, LoadingEscape, SplitStrategy};
 use git_tailor::fragmap::{FragMapProgress, Interrupted};
-use git_tailor::repo::{DEFAULT_CONTEXT_LINES, GitRepo};
+use git_tailor::repo::{CommitRange, DEFAULT_CONTEXT_LINES, GitRepo};
 use git_tailor::{Oid, SwapGroups};
 use std::path::PathBuf;
 
@@ -50,8 +50,10 @@ pub(crate) fn handle_prepare_split(
             with_hunk_group_progress(screen, app, |progress| {
                 git_repo.count_split_per_hunk_group(
                     &commit_oid,
-                    &head_oid,
-                    &reference_oid,
+                    CommitRange {
+                        head: &head_oid,
+                        reference: &reference_oid,
+                    },
                     progress,
                 )
             })
@@ -210,7 +212,14 @@ pub(crate) fn execute_split(
         SplitStrategy::PerHunkGroup => {
             let reference_oid = app.reference_oid.clone();
             with_hunk_group_progress(screen, app, |progress| {
-                git_repo.split_commit_per_hunk_group(commit_oid, head_oid, &reference_oid, progress)
+                git_repo.split_commit_per_hunk_group(
+                    commit_oid,
+                    CommitRange {
+                        head: head_oid,
+                        reference: &reference_oid,
+                    },
+                    progress,
+                )
             })
         }
         // "Split out file(s)" and "split out hunk(s)" never reach

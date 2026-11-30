@@ -45,8 +45,8 @@ use crate::durable_file;
 
 use super::super::{InProgress, JournalCleanSummary, JournalStatus, LiftedRow, UndoOutcome};
 use super::Git2Repo;
-use super::reads;
 use crate::Oid;
+use crate::repo::RepoRead;
 
 /// On-disk journal format version.
 ///
@@ -594,7 +594,7 @@ fn stacks_stale(repo: &Git2Repo, doc: &JournalDoc) -> Result<bool> {
         .last()
         .map(UndoRecord::applied_head)
         .or_else(|| doc.redo.last().map(UndoRecord::unapplied_head));
-    Ok(current != Some(&reads::head_oid(repo)?))
+    Ok(current != Some(&repo.head_oid()?))
 }
 
 /// What the snapshot names: loose objects no ref reaches, among them the only
@@ -768,7 +768,8 @@ pub(super) fn clean(repo: &mut Git2Repo) -> Result<JournalCleanSummary> {
 /// Commit pins are not kept. A branch reflog still names those, while a tree
 /// object is reached by nothing once the pin is gone.
 pub(super) fn rescue_pinned_trees(repo: &mut Git2Repo) -> Result<usize> {
-    let head_tree = reads::head_oid(repo)
+    let head_tree = repo
+        .head_oid()
         .and_then(|head| repo.commit_tree_id(git2::Oid::from(&head)))
         .ok();
     let trees: BTreeSet<git2::Oid> = my_pins(repo, &worktree_prefix(repo))?
@@ -1135,7 +1136,7 @@ fn revert_ref(
     verb: &str,
     label: &str,
 ) -> Result<bool> {
-    if &reads::head_oid(repo)? != expected {
+    if &repo.head_oid()? != expected {
         clear_stacks(repo, doc)?;
         return Ok(false);
     }
@@ -1155,7 +1156,7 @@ fn revert_index(
     expected: &Oid,
     target: &Oid,
 ) -> Result<bool> {
-    if &reads::head_oid(repo)? != head || &current_index_tree(repo)? != expected {
+    if &repo.head_oid()? != head || &current_index_tree(repo)? != expected {
         clear_stacks(repo, doc)?;
         return Ok(false);
     }
@@ -1174,7 +1175,7 @@ fn revert_soft(
     verb: &str,
     label: &str,
 ) -> Result<bool> {
-    if &reads::head_oid(repo)? != expected {
+    if &repo.head_oid()? != expected {
         clear_stacks(repo, doc)?;
         return Ok(false);
     }
@@ -1205,7 +1206,7 @@ fn revert_mixed(
     verb: &str,
     label: &str,
 ) -> Result<bool> {
-    if &reads::head_oid(repo)? != revert.expected_tip
+    if &repo.head_oid()? != revert.expected_tip
         || &current_index_tree(repo)? != revert.expected_index
     {
         clear_stacks(repo, doc)?;
@@ -1230,7 +1231,7 @@ fn restore_tip(repo: &mut Git2Repo, target: &Oid, verb: &str, label: &str) -> Re
     // The working tree currently reflects the tip we're moving away from, so
     // capture it before advancing — checkout_head needs it to remove files the
     // restored tip no longer contains.
-    let prev_tip = reads::head_oid(repo)?;
+    let prev_tip = repo.head_oid()?;
     let oid = git2::Oid::from(target);
     repo.advance_and_checkout(
         oid,

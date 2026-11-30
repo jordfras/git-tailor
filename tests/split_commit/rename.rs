@@ -56,8 +56,10 @@ fn split_per_hunk_group_rename_and_edit_in_the_same_commit() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -68,8 +70,10 @@ fn split_per_hunk_group_rename_and_edit_in_the_same_commit() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -146,8 +150,10 @@ fn split_per_hunk_group_survives_a_two_hop_rename_chain() {
         git_repo
             .count_split_per_hunk_group(
                 &Oid::from(to_split),
-                &head_oid,
-                &Oid::from(base),
+                CommitRange {
+                    head: &head_oid,
+                    reference: &Oid::from(base)
+                },
                 &mut |_| true
             )
             .unwrap(),
@@ -158,8 +164,10 @@ fn split_per_hunk_group_survives_a_two_hop_rename_chain() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();
@@ -217,8 +225,10 @@ fn split_rename_last_piece_has_original_tree() {
     git_repo
         .split_commit_per_hunk_group(
             &Oid::from(to_split),
-            &head_oid,
-            &Oid::from(base),
+            CommitRange {
+                head: &head_oid,
+                reference: &Oid::from(base),
+            },
             &mut |_| true,
         )
         .unwrap();

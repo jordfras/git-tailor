@@ -25,9 +25,11 @@ use std::path::{Path, PathBuf};
 use crate::{Oid, SwapGroups, fragmap};
 
 use super::Git2Repo;
+use super::commit_write::NewCommit;
 use super::hunks;
 use super::reads;
 use super::reword_op;
+use crate::repo::{CommitRange, RepoRead};
 
 pub(super) fn split_commit_per_file(
     repo: &mut Git2Repo,
@@ -161,8 +163,7 @@ pub(super) fn split_commit_per_hunk(
 pub(super) fn split_commit_per_hunk_group(
     repo: &mut Git2Repo,
     commit_oid: &Oid,
-    head_oid: &Oid,
-    reference_oid: &Oid,
+    range: CommitRange<'_>,
     progress: &mut dyn FnMut(fragmap::FragMapProgress) -> bool,
 ) -> Result<()> {
     let target = load_split_commit(repo, commit_oid)?;
@@ -170,9 +171,8 @@ pub(super) fn split_commit_per_hunk_group(
     // Build the fragmap over all branch commits so hunk grouping reflects how
     // this commit interacts with its neighbors in the branch.  In --all mode
     // the root commit IS the reference point, so the commit being split must
-    // be kept even when it equals `reference_oid`.
-    let assignment =
-        compute_hunk_group_assignment(repo, commit_oid, head_oid, reference_oid, progress)?;
+    // be kept even when it equals `range.reference`.
+    let assignment = compute_hunk_group_assignment(repo, commit_oid, range, progress)?;
 
     let full_diff = target.diff(repo, &mut zero_context_diff_opts())?;
 
@@ -224,7 +224,7 @@ pub(super) fn split_commit_per_hunk_group(
     finalize_split(
         repo,
         split_commit_oid,
-        head_oid,
+        range.head,
         current_base.expect("loop produced at least two commits"),
         "git-tailor: split per-hunk-group",
     )
@@ -245,12 +245,10 @@ pub(super) fn count_split_per_hunk(repo: &Git2Repo, commit_oid: &Oid) -> Result<
 pub(super) fn count_split_per_hunk_group(
     repo: &Git2Repo,
     commit_oid: &Oid,
-    head_oid: &Oid,
-    reference_oid: &Oid,
+    range: CommitRange<'_>,
     progress: &mut dyn FnMut(fragmap::FragMapProgress) -> bool,
 ) -> Result<usize> {
-    let assignment =
-        compute_hunk_group_assignment(repo, commit_oid, head_oid, reference_oid, progress)?;
+    let assignment = compute_hunk_group_assignment(repo, commit_oid, range, progress)?;
     let target = load_split_commit(repo, commit_oid)?;
     let diff = target.diff(repo, &mut zero_context_diff_opts())?;
     Ok(HunkGroupPlan::new(&assignment, &diff)?.piece_count())
@@ -886,23 +884,23 @@ fn hunk_selection_for_prefix(
     }
 }
 
-/// Run the fragmap hunk-group clustering for the branch `head_oid..reference_oid`
+/// Run the fragmap hunk-group clustering for the branch in `range`
 /// and return the group assignment for `commit_oid`'s hunks.
 ///
-/// `commit_oid` is kept even when it equals `reference_oid`, which in `--all`
+/// `commit_oid` is kept even when it equals `range.reference`, which in `--all`
 /// mode it does for the root commit: dropping it would take the commit being
 /// assigned out of the list it is then looked up in.
 fn compute_hunk_group_assignment(
     repo: &Git2Repo,
     commit_oid: &Oid,
-    head_oid: &Oid,
-    reference_oid: &Oid,
+    range: CommitRange<'_>,
     mut progress: &mut dyn FnMut(fragmap::FragMapProgress) -> bool,
 ) -> Result<fragmap::HunkGroupAssignment> {
-    let branch_commits: Vec<Oid> = reads::list_commits(repo, head_oid, reference_oid)?
+    let branch_commits: Vec<Oid> = repo
+        .list_commits(range.head, range.reference)?
         .into_iter()
         .filter_map(|c| c.oid.as_oid().cloned())
-        .filter(|oid| oid != reference_oid || oid == commit_oid)
+        .filter(|oid| oid != range.reference || oid == commit_oid)
         .collect();
     let commits_total = branch_commits.len();
     let mut branch_diffs = Vec::with_capacity(commits_total);
@@ -914,7 +912,7 @@ fn compute_hunk_group_assignment(
         if !go_on {
             return Err(fragmap::Interrupted.into());
         }
-        branch_diffs.push(reads::commit_diff_for_fragmap(repo, oid)?);
+        branch_diffs.push(repo.commit_diff_for_fragmap(oid)?);
     }
 
     fragmap::assign_hunk_groups(&branch_diffs, commit_oid, &mut progress)
@@ -978,13 +976,13 @@ fn commit_with_message(
         None => vec![],
     };
     let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
-    repo.commit_preserving_message(
-        &original.author(),
+    repo.commit_preserving_message(NewCommit {
+        author: &original.author(),
         message,
         encoding,
-        &new_tree,
-        &parent_refs,
-    )
+        tree: &new_tree,
+        parents: &parent_refs,
+    })
 }
 
 /// New-or-old path of a delta, owned.

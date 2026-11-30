@@ -18,7 +18,7 @@ use anyhow::Result;
 use bstr::{BStr, BString, ByteSlice};
 use git_tailor::app::{AppMode, AppState, SquashMode};
 use git_tailor::autofixup::AutofixupGroup;
-use git_tailor::repo::{GitRepo, RebaseOutcome, RepoRead};
+use git_tailor::repo::{CommitRange, GitRepo, RebaseOutcome, RepoRead};
 use git_tailor::{CommitInfo, Oid};
 
 use crate::dispatch::{
@@ -175,7 +175,14 @@ pub(crate) fn handle_execute_autofixup(
     let commits: Vec<CommitInfo> = app.list.commits().cloned().collect();
     let target_index = autofixup_target_selection_index(&commits, app.list.selection_index, &pairs);
     start_operation_or_bail!(git_repo, app);
-    match git_repo.autofixup(&head_oid, &reference_oid, &pairs, &message_overrides) {
+    match git_repo.autofixup(
+        CommitRange {
+            head: &head_oid,
+            reference: &reference_oid,
+        },
+        &pairs,
+        &message_overrides,
+    ) {
         Ok(RebaseOutcome::Complete) => Ok(settle_autostash(
             app,
             git_repo.autostash_restore(),

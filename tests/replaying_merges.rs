@@ -192,8 +192,10 @@ fn splitting_below_a_merge_is_refused_before_any_work() {
     let mut progress_reports = 0;
     let result = git_repo.split_commit_per_hunk_group(
         &Oid::from(to_split),
-        &head,
-        &Oid::from(base),
+        CommitRange {
+            head: &head,
+            reference: &Oid::from(base),
+        },
         &mut |_| {
             progress_reports += 1;
             true

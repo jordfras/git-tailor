@@ -25,9 +25,9 @@ use anyhow::{Context, Result};
 
 use super::super::{EditInProgress, EditOutcome, InProgress};
 use super::Git2Repo;
-use super::WorktreeReset;
 use super::cherry_pick::{ChainCtx, CherryPickResult};
 use super::journal;
+use super::worktree_write::WorktreeReset;
 use crate::Oid;
 
 /// Rewind the current branch to `commit_oid` and check it out, after recording

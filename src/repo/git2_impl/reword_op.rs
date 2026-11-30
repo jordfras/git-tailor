@@ -18,6 +18,7 @@ use anyhow::Result;
 use bstr::BStr;
 
 use super::Git2Repo;
+use super::commit_write::NewCommit;
 use crate::Oid;
 
 pub(super) fn reword_commit(
@@ -38,16 +39,16 @@ pub(super) fn reword_commit(
             .collect::<std::result::Result<_, _>>()?;
         let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
         let tree = commit.tree()?;
-        repo.commit_preserving_message(
-            &commit.author(),
-            new_message,
+        repo.commit_preserving_message(NewCommit {
+            author: &commit.author(),
+            message: new_message,
             // The original's `encoding` describes bytes that are no longer
             // there once the message is valid UTF-8, which is git's default and
             // needs no header. Keep it only while it is still true.
-            encoding_for(&commit, new_message),
-            &tree,
-            &parent_refs,
-        )?
+            encoding: encoding_for(&commit, new_message),
+            tree: &tree,
+            parents: &parent_refs,
+        })?
     };
 
     let tip = repo.replay_descendants_conflict_free(commit_git_oid, head_git_oid, new_oid)?;

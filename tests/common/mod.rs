@@ -29,7 +29,7 @@ use git_tailor::{
     CommitDiff, CommitInfo, DeltaStatus, FileDiff, Hunk, Oid, VirtualOid,
     app::AppState,
     fragmap::{FileId, FileSpan, FragMap, SpanCluster, TouchKind},
-    repo::{ConflictState, Git2Repo, RepoWrite},
+    repo::{CommitRange, ConflictState, Git2Repo, RepoWrite},
 };
 use git2::{Repository, Signature};
 use ratatui::{Frame, Terminal, backend::TestBackend, buffer::Buffer};
@@ -387,7 +387,14 @@ pub fn autofixup_as_shown(
         .filter(|c| c.oid.as_oid() != Some(&Oid::from(base)))
         .collect();
     let pairs = git_tailor::autofixup::plan_autofixup(&shown).pairs;
-    git_repo.autofixup(head, &Oid::from(base), &pairs, overrides)
+    git_repo.autofixup(
+        CommitRange {
+            head,
+            reference: &Oid::from(base),
+        },
+        &pairs,
+        overrides,
+    )
 }
 
 /// Test harness that wraps `Terminal<TestBackend>` to eliminate per-test

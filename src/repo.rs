@@ -95,6 +95,15 @@ pub enum UndoOutcome {
     Done { label: String },
 }
 
+/// The stretch of a branch an operation sees: from `head`, the tip the commit
+/// list was read at, down to `reference`, the commit the branch is measured
+/// from.
+#[derive(Debug, Clone, Copy)]
+pub struct CommitRange<'a> {
+    pub head: &'a Oid,
+    pub reference: &'a Oid,
+}
+
 /// Whose identity a commit about to be written needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Authorship {
@@ -595,13 +604,11 @@ pub trait RepoRead {
     fn count_split_per_hunk(&self, commit_oid: &Oid) -> Result<usize>;
 
     /// Count how many fragmap groups `split_commit_per_hunk_group` would produce
-    /// for this commit, given the full branch context up to `head_oid` from
-    /// `reference_oid`.
+    /// for this commit, given the full branch context in `range`.
     fn count_split_per_hunk_group(
         &self,
         commit_oid: &Oid,
-        head_oid: &Oid,
-        reference_oid: &Oid,
+        range: CommitRange<'_>,
         progress: &mut dyn FnMut(FragMapProgress) -> bool,
     ) -> Result<usize>;
 
@@ -665,8 +672,7 @@ pub trait RepoWrite {
     fn split_commit_per_hunk_group(
         &mut self,
         commit_oid: &Oid,
-        head_oid: &Oid,
-        reference_oid: &Oid,
+        range: CommitRange<'_>,
         progress: &mut dyn FnMut(FragMapProgress) -> bool,
     ) -> Result<()>;
 
@@ -1065,15 +1071,14 @@ pub trait RepoWrite {
     /// [`AutofixupContext::message_overrides`].
     ///
     /// The whole batch is one undoable operation: a single undo entry
-    /// restores `head_oid`, recorded on success and also when an error stops
+    /// restores `range.head`, recorded on success and also when an error stops
     /// the batch after some pairs have landed. Returns `RebaseOutcome::Conflict` if any
     /// individual squash step conflicts; resuming via
     /// [`rebase_continue`](Self::rebase_continue) continues the remaining
     /// pairs in the same batch.
     fn autofixup(
         &mut self,
-        head_oid: &Oid,
-        reference_oid: &Oid,
+        range: CommitRange<'_>,
         pairs: &[crate::autofixup::AutofixupPair],
         message_overrides: &crate::autofixup::MessageOverrides,
     ) -> Result<RebaseOutcome>;
