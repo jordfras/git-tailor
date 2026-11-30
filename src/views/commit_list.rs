@@ -508,13 +508,7 @@ fn measure_geometry(
 /// viewport-scroll key. Over-reserving a row would only cost a row of context;
 /// under-reserving clips the commit the separator has to be drawn before.
 fn reserves_move_separator_row(mode: &AppMode) -> bool {
-    match *mode {
-        AppMode::MoveSelect {
-            source_index,
-            insert_before,
-        } => !is_noop_move(source_index, insert_before),
-        _ => false,
-    }
+    Focus::of(mode).move_separator().is_some()
 }
 
 /// Compute all layout dimensions, scroll offsets, and visible cluster indices.
@@ -633,48 +627,92 @@ fn fragmap_index(app: &AppState, visual_idx: usize) -> usize {
     }
 }
 
-/// Describes which action mode is active, carrying the source commit index.
-/// Used by [`row_text_style`] to pick the foreground style for each row.
-enum FocusContext {
-    Squash { source_idx: usize },
-    Move { source_idx: usize },
+/// The commit the rows are drawn against: the selection, or the source of a
+/// squash or move being set up.
+#[derive(Clone, Copy)]
+enum Focus {
     Normal,
+    Squash {
+        source_idx: usize,
+    },
+    Move {
+        source_idx: usize,
+        insert_before: usize,
+    },
+}
+
+impl Focus {
+    fn of(mode: &AppMode) -> Self {
+        match *mode {
+            AppMode::SquashSelect { source_index, .. } => Focus::Squash {
+                source_idx: source_index,
+            },
+            AppMode::MoveSelect {
+                source_index,
+                insert_before,
+            } => Focus::Move {
+                source_idx: source_index,
+                insert_before,
+            },
+            _ => Focus::Normal,
+        }
+    }
+
+    /// The commit a squash or move would take, if one is being set up.
+    fn source(self) -> Option<usize> {
+        match self {
+            Focus::Normal => None,
+            Focus::Squash { source_idx } | Focus::Move { source_idx, .. } => Some(source_idx),
+        }
+    }
+
+    /// Where the move separator row goes, unless the position would leave
+    /// the commit where it is.
+    fn move_separator(self) -> Option<usize> {
+        match self {
+            Focus::Move {
+                source_idx,
+                insert_before,
+            } if !is_noop_move(source_idx, insert_before) => Some(insert_before),
+            _ => None,
+        }
+    }
 }
 
 /// Compute the foreground/text style for a single commit row.
 fn row_text_style(
     app: &AppState,
-    focus_ctx: &FocusContext,
+    focus: Focus,
     commit_idx: usize,
     is_selected: bool,
     is_synthetic: bool,
 ) -> Style {
-    match focus_ctx {
-        FocusContext::Squash { source_idx } => {
-            if commit_idx == *source_idx {
+    match focus {
+        Focus::Squash { source_idx } => {
+            if commit_idx == source_idx {
                 Style::new().fg(Color::White)
             // Later commits are out of reach, and a working-tree row is not
             // something another row's changes can be folded into.
-            } else if commit_idx > *source_idx || is_synthetic {
+            } else if commit_idx > source_idx || is_synthetic {
                 Style::new().fg(Color::DarkGray)
             } else if let Some(ref fm) = app.fragmap {
-                hunk_groups::commit_text_style(fm, *source_idx, commit_idx, app.theme.as_theme())
+                hunk_groups::commit_text_style(fm, source_idx, commit_idx, app.theme.as_theme())
             } else {
                 Style::default()
             }
         }
-        FocusContext::Move { source_idx } => {
-            if commit_idx == *source_idx {
+        Focus::Move { source_idx, .. } => {
+            if commit_idx == source_idx {
                 Style::new().fg(Color::DarkGray)
             } else if is_synthetic {
                 Style::new().fg(COLOR_SYNTHETIC_LABEL)
             } else if let Some(ref fm) = app.fragmap {
-                hunk_groups::commit_text_style(fm, *source_idx, commit_idx, app.theme.as_theme())
+                hunk_groups::commit_text_style(fm, source_idx, commit_idx, app.theme.as_theme())
             } else {
                 Style::default()
             }
         }
-        FocusContext::Normal => {
+        Focus::Normal => {
             if is_selected {
                 Style::default()
             } else if is_synthetic {
@@ -700,90 +738,73 @@ fn build_rows<'a>(app: &AppState, layout: &LayoutInfo) -> Vec<Row<'a>> {
     } else {
         app.list.commits().collect()
     };
+    let end = (layout.scroll_offset + layout.commit_rows).min(display_commits.len());
+    let visible_commits = &display_commits[layout.scroll_offset.min(end)..end];
 
-    let visible_commits = if display_commits.is_empty() {
-        &display_commits[..]
-    } else {
-        let end = (layout.scroll_offset + layout.commit_rows).min(display_commits.len());
-        &display_commits[layout.scroll_offset..end]
+    let focus = Focus::of(&app.mode);
+    let rows_builder = RowBuilder {
+        app,
+        layout,
+        focus,
+        focus_idx_in_fragmap: fragmap_index(
+            app,
+            focus.source().unwrap_or(app.list.selection_index),
+        ),
     };
-
-    // In SquashSelect mode, the source commit index drives candidate coloring.
-    let squash_source_idx = match app.mode {
-        AppMode::SquashSelect { source_index, .. } => Some(source_index),
-        _ => None,
-    };
-
-    // In MoveSelect mode, extract source and insertion point.
-    let move_info = match app.mode {
-        AppMode::MoveSelect {
-            source_index,
-            insert_before,
-        } => Some((source_index, insert_before)),
-        _ => None,
-    };
-
-    let focus_ctx = match (squash_source_idx, move_info) {
-        (Some(source_idx), _) => FocusContext::Squash { source_idx },
-        (_, Some((source_idx, _))) => FocusContext::Move { source_idx },
-        _ => FocusContext::Normal,
-    };
-
-    // Focus fragmap index for cluster-column highlight classification.
-    let focus_source = squash_source_idx
-        .or_else(|| move_info.map(|(si, _)| si))
-        .unwrap_or(app.list.selection_index);
-    let focus_idx_in_fragmap = fragmap_index(app, focus_source);
+    let separator = focus.move_separator();
 
     let mut rows: Vec<Row<'a>> = Vec::new();
-
     for (visible_index, commit) in visible_commits.iter().enumerate() {
         let visual_index = layout.scroll_offset + visible_index;
-        let commit_idx_in_fragmap = fragmap_index(app, visual_index);
-
-        // Insert separator row before this commit if this is the insertion point.
-        if let Some((source_index, insert_before)) = move_info
-            && commit_idx_in_fragmap == insert_before
-            && !is_noop_move(source_index, insert_before)
-        {
-            rows.push(build_move_separator_row(app, layout, source_index));
+        if separator == Some(fragmap_index(app, visual_index)) {
+            rows.push(rows_builder.move_separator_row());
         }
+        rows.push(rows_builder.commit_row(commit, visual_index));
+    }
+    // Moving to the very end puts the separator after the last commit.
+    if separator.is_some_and(|at| {
+        at >= layout.scroll_offset + visible_commits.len() && at == app.list.rows().len()
+    }) {
+        rows.push(rows_builder.move_separator_row());
+    }
+    rows
+}
 
-        let short_sha = commit.oid.short().to_string();
+/// What every row of one frame is built against.
+struct RowBuilder<'s> {
+    app: &'s AppState,
+    layout: &'s LayoutInfo,
+    focus: Focus,
+    /// Fragmap index of the commit whose clusters the fragmap cells highlight.
+    focus_idx_in_fragmap: usize,
+}
 
-        let is_synthetic = commit.oid.is_synthetic();
+impl RowBuilder<'_> {
+    fn commit_row<'a>(&self, commit: &crate::CommitInfo, visual_index: usize) -> Row<'a> {
+        let app = self.app;
+        let commit_idx_in_fragmap = fragmap_index(app, visual_index);
         // In MoveSelect mode the separator row is the visual "selection"; commit
         // rows must never receive is_selected so the fragmap cell highlight
         // tracks the separator, not the scroll anchor.
-        let is_selected = move_info.is_none() && visual_index == layout.visual_selection;
-        let is_squash_source = squash_source_idx.is_some_and(|si| commit_idx_in_fragmap == si);
-        let is_move_source = move_info.is_some_and(|(si, _)| commit_idx_in_fragmap == si);
-
+        let is_selected = !matches!(self.focus, Focus::Move { .. })
+            && visual_index == self.layout.visual_selection;
         let text_style = row_text_style(
             app,
-            &focus_ctx,
+            self.focus,
             commit_idx_in_fragmap,
             is_selected,
-            is_synthetic,
+            commit.oid.is_synthetic(),
         );
-
-        // Apply highlight: source gets teal bg, selection in an action mode gets
-        // a subtle target-bg tint plus reversed; plain selection gets reversed.
-        let text_cell_style = if is_squash_source || is_move_source {
-            text_style.fg(Color::White).bg(COLOR_ACTION_SOURCE_BG)
-        } else if is_selected && squash_source_idx.is_some() {
-            text_style.bg(COLOR_ACTION_TARGET_BG).reversed()
-        } else if is_selected && move_info.is_none() {
-            text_style.reversed()
-        } else {
-            text_style
-        };
-        let text_cell_style = app.colors.resolve_style(text_cell_style);
+        let text_cell_style = app.colors.resolve_style(self.highlight(
+            text_style,
+            commit_idx_in_fragmap,
+            is_selected,
+        ));
 
         let row_match = search::row_match_style(app, CommitPos(commit_idx_in_fragmap));
         let mut cells = vec![
             Cell::from(Span::styled(
-                short_sha,
+                commit.oid.short().to_string(),
                 row_match.unwrap_or(text_cell_style),
             )),
             Cell::from(search::summary_line(
@@ -793,62 +814,65 @@ fn build_rows<'a>(app: &AppState, layout: &LayoutInfo) -> Vec<Row<'a>> {
                 row_match,
             )),
         ];
-
         if let Some(ref fragmap) = app.fragmap
-            && !layout.display_clusters.is_empty()
+            && !self.layout.display_clusters.is_empty()
         {
             cells.push(hunk_groups::build_fragmap_cell(
                 fragmap,
                 commit_idx_in_fragmap,
-                focus_idx_in_fragmap,
-                &layout.display_clusters,
+                self.focus_idx_in_fragmap,
+                &self.layout.display_clusters,
                 is_selected,
                 app.theme.as_theme(),
                 app.colors,
             ));
         }
-
-        rows.push(Row::new(cells));
+        Row::new(cells)
     }
 
-    // Append separator after the last visible commit when moving to the end.
-    if let Some((source_index, insert_before)) = move_info {
-        let last_visible_idx = layout.scroll_offset + visible_commits.len();
-        if insert_before >= last_visible_idx
-            && insert_before == app.list.rows().len()
-            && !is_noop_move(source_index, insert_before)
-        {
-            rows.push(build_move_separator_row(app, layout, source_index));
+    /// The source of a squash or move gets a teal background; the selection
+    /// gets reversed, over a subtle target tint while picking a squash target.
+    fn highlight(
+        &self,
+        text_style: Style,
+        commit_idx_in_fragmap: usize,
+        is_selected: bool,
+    ) -> Style {
+        if self.focus.source() == Some(commit_idx_in_fragmap) {
+            text_style.fg(Color::White).bg(COLOR_ACTION_SOURCE_BG)
+        } else if !is_selected {
+            text_style
+        } else if matches!(self.focus, Focus::Squash { .. }) {
+            text_style.bg(COLOR_ACTION_TARGET_BG).reversed()
+        } else {
+            text_style.reversed()
         }
     }
 
-    rows
-}
+    /// The styled "▶ move here" separator row for MoveSelect mode.
+    fn move_separator_row<'a>(&self) -> Row<'a> {
+        let app = self.app;
+        let source = self
+            .focus
+            .source()
+            .and_then(|idx| app.list.rows().get(idx))
+            .map(|row| &row.commit);
+        let short_oid = source.map(|c| c.oid.short()).unwrap_or("?");
 
-/// Build the styled "▶ move here" separator row for MoveSelect mode.
-fn build_move_separator_row<'a>(
-    app: &AppState,
-    layout: &LayoutInfo,
-    source_index: usize,
-) -> Row<'a> {
-    let source = app.list.rows().get(source_index).map(|row| &row.commit);
-    let short_oid = source.map(|c| c.oid.short()).unwrap_or("?");
+        let style = app
+            .colors
+            .resolve_style(Style::new().fg(Color::White).bg(COLOR_ACTION_INSERT_BG));
+        let label = format!("▶ move {} here", short_oid);
 
-    let style = app
-        .colors
-        .resolve_style(Style::new().fg(Color::White).bg(COLOR_ACTION_INSERT_BG));
-    let label = format!("▶ move {} here", short_oid);
-
-    let mut cells = vec![
-        Cell::from(Span::styled("", style)),
-        Cell::from(Span::styled(label, style)),
-    ];
-
-    if !layout.display_clusters.is_empty() {
-        cells.push(Cell::from(Span::styled("", style)).style(style));
+        let mut cells = vec![
+            Cell::from(Span::styled("", style)),
+            Cell::from(Span::styled(label, style)),
+        ];
+        if !self.layout.display_clusters.is_empty() {
+            cells.push(Cell::from(Span::styled("", style)).style(style));
+        }
+        Row::new(cells)
     }
-
-    Row::new(cells)
 }
 
 /// Rows the footer takes in a frame of `area`: one, or as many as a status
