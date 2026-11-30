@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 
 use super::{Git2Repo, journal, lift_op};
 use crate::Oid;
-use crate::repo::RepoRead;
+use crate::repo::{InProgress, LandedPartway, LiftedRow, RebaseOutcome, RepoRead};
 
 /// What the working tree held when a rewrite started.
 #[derive(Clone, Copy)]
@@ -32,114 +32,117 @@ enum StartedFrom {
     UserChanges,
 }
 
+/// The rewrite an outcome is recorded for: what undo calls it, the tip it
+/// undoes back to, and the tip this call started on, which differs from
+/// `tip_before` when it resumed a paused conflict.
+#[derive(Clone, Copy)]
+pub(super) struct Rewrite<'a> {
+    pub label: &'a str,
+    pub tip_before: &'a Oid,
+    pub resumed_from: &'a Oid,
+}
+
+impl<'a> Rewrite<'a> {
+    /// A rewrite starting fresh from `tip`.
+    pub fn from_tip(label: &'a str, tip: &'a Oid) -> Self {
+        Rewrite {
+            label,
+            tip_before: tip,
+            resumed_from: tip,
+        }
+    }
+}
+
 impl Git2Repo {
     /// Persist or clear the crash-safety journal based on a rebase operation's
     /// outcome: record the conflict state on `Conflict` (so an interrupted
     /// resolution can be recovered), clear it on `Complete` and push an undo
     /// entry from `tip_before` to the resulting tip. An error goes through
-    /// [`record_landed_partway`](Self::record_landed_partway), with
-    /// `resumed_from` the tip this call started on.
+    /// [`record_landed_partway`](Self::record_landed_partway).
     pub(super) fn journaled(
         &mut self,
-        label: &str,
-        tip_before: &Oid,
-        resumed_from: &Oid,
-        outcome: Result<crate::repo::RebaseOutcome>,
-    ) -> Result<crate::repo::RebaseOutcome> {
-        let outcome = outcome.map_err(|e| {
-            self.record_landed_partway(label, tip_before, resumed_from, StartedFrom::Clean, e)
-        });
-        if let Ok(out) = &outcome {
-            match out {
-                crate::repo::RebaseOutcome::Conflict(state) => journal::set_in_progress(
-                    self,
-                    &crate::repo::InProgress::Conflict(state.clone()),
-                )?,
-                crate::repo::RebaseOutcome::Complete => {
-                    journal::clear_in_progress(self)?;
-                    // The snapshot belongs to this operation only if the
-                    // operation started from the temporary commit it made.
-                    // Anything else is a record stranded by an earlier run, and
-                    // restoring its working tree over this result — and calling
-                    // that this operation's undo entry — would be wrong twice
-                    // over.
-                    match journal::worktree_source(self)? {
-                        Some(snapshot) if tip_before == &snapshot.temp_oid => {
-                            // The rewrite landed, but the other row may have
-                            // nowhere to land: that is a conflict of its own,
-                            // and the operation is not complete until it is
-                            // resolved.
-                            match self.finish_worktree_source(label, &snapshot) {
-                                Ok(Some(state)) => {
-                                    return Ok(crate::repo::RebaseOutcome::Conflict(Box::new(
-                                        state,
-                                    )));
-                                }
-                                Ok(None) => {}
-                                // The branch has already moved. Propagating bare
-                                // would report a landed rewrite as a failure, with
-                                // no undo entry and no reload — so record the move
-                                // first, then say which half failed.
-                                Err(e) => {
-                                    // Not `record_undo_if_changed`: `tip_before`
-                                    // here is the temporary commit the fold made,
-                                    // so undoing to it would leave the branch on a
-                                    // synthetic commit. The fold's own snapshot
-                                    // names where the user actually started.
-                                    self.record_failed_fold_undo(label, &snapshot)?;
-                                    return Err(e).context(
-                                        "the rewrite landed, but putting your other \
-                                         uncommitted changes back failed",
-                                    );
-                                }
-                            }
-                        }
-                        _ => self.record_undo_if_changed(label, tip_before)?,
-                    }
-                }
+        rewrite: Rewrite<'_>,
+        outcome: Result<RebaseOutcome>,
+    ) -> Result<RebaseOutcome> {
+        match outcome {
+            Err(e) => Err(self.record_landed_partway(&rewrite, StartedFrom::Clean, e)),
+            Ok(RebaseOutcome::Conflict(state)) => {
+                journal::set_in_progress(self, &InProgress::Conflict(state.clone()))?;
+                Ok(RebaseOutcome::Conflict(state))
+            }
+            Ok(RebaseOutcome::Complete) => self.record_completed(&rewrite),
+        }
+    }
+
+    fn record_completed(&mut self, rewrite: &Rewrite<'_>) -> Result<RebaseOutcome> {
+        journal::clear_in_progress(self)?;
+        // The snapshot belongs to this operation only if the operation started
+        // from the temporary commit it made. Anything else is a record stranded
+        // by an earlier run, and restoring its working tree over this result —
+        // and calling that this operation's undo entry — would be wrong twice
+        // over.
+        match journal::worktree_source(self)? {
+            Some(snapshot) if rewrite.tip_before == &snapshot.temp_oid => {
+                self.complete_fold(rewrite.label, &snapshot)
+            }
+            _ => {
+                self.record_undo_if_changed(rewrite.label, rewrite.tip_before)?;
+                Ok(RebaseOutcome::Complete)
             }
         }
-        outcome
+    }
+
+    /// The rewrite of a fold landed, but the other row may have nowhere to
+    /// land: that is a conflict of its own, and the operation is not complete
+    /// until it is resolved.
+    fn complete_fold(&mut self, label: &str, snapshot: &LiftedRow) -> Result<RebaseOutcome> {
+        match self.finish_worktree_source(label, snapshot) {
+            Ok(Some(state)) => Ok(RebaseOutcome::Conflict(Box::new(state))),
+            Ok(None) => Ok(RebaseOutcome::Complete),
+            // The branch has already moved. Propagating bare would report a
+            // landed rewrite as a failure, with no undo entry and no reload —
+            // so record the move first, then say which half failed.
+            //
+            // Not `record_undo_if_changed`: `tip_before` here is the temporary
+            // commit the fold made, so undoing to it would leave the branch on
+            // a synthetic commit. The fold's own snapshot names where the user
+            // actually started.
+            Err(e) => {
+                self.record_failed_fold_undo(label, snapshot)?;
+                Err(e).context(
+                    "the rewrite landed, but putting your other uncommitted changes \
+                     back failed",
+                )
+            }
+        }
     }
 
     /// Make an operation that failed after moving the branch undoable.
     ///
-    /// An error that left the branch on `resumed_from` changed nothing. Past
-    /// it, the rewrite landed: record it from `tip_before`, drop the conflict
-    /// it resumed, and mark the error [`LandedPartway`](crate::repo::LandedPartway).
-    /// Two cases are left as they are: a conflict recorded on the tip the
-    /// branch now holds is the one that failed to write, which recovery needs,
-    /// and a fold is unwound from its snapshot by the caller.
+    /// An error that left the branch where this call started changed nothing.
+    /// Past it, the rewrite landed: record it from `tip_before`, drop the
+    /// conflict it resumed, and mark the error [`LandedPartway`]. Two cases
+    /// are left as they are: a conflict recorded on the tip the branch now
+    /// holds is the one that failed to write, which recovery needs, and a fold
+    /// is unwound from its snapshot by the caller.
     fn record_landed_partway(
         &mut self,
-        label: &str,
-        tip_before: &Oid,
-        resumed_from: &Oid,
+        rewrite: &Rewrite<'_>,
         started_from: StartedFrom,
         e: anyhow::Error,
     ) -> anyhow::Error {
-        let Ok(tip) = self.head_oid() else {
+        let Some(tip) = self.landed_tip(rewrite) else {
             return e;
         };
-        if &tip == resumed_from {
-            return e;
-        }
-        if let Ok(Some(snapshot)) = journal::worktree_source(self)
-            && tip_before == &snapshot.temp_oid
-        {
-            return e;
-        }
         let stale_conflict = match journal::in_progress(self) {
-            Ok(Some(crate::repo::InProgress::Conflict(state))) if state.new_tip_oid == tip => {
-                return e;
-            }
-            Ok(Some(crate::repo::InProgress::Conflict(_))) => true,
+            Ok(Some(InProgress::Conflict(state))) if state.new_tip_oid == tip => return e,
+            Ok(Some(InProgress::Conflict(_))) => true,
             _ => false,
         };
         // Undo first: a conflict cleared with nothing recorded in its place
         // would leave neither a way to resume nor a way back.
         let recorded = self
-            .record_landed_undo(label, tip_before, &tip, started_from)
+            .record_landed_undo(rewrite, &tip, started_from)
             .and_then(|()| {
                 if stale_conflict {
                     journal::clear_in_progress(self)
@@ -148,13 +151,28 @@ impl Git2Repo {
                 }
             });
         match recorded {
-            Ok(()) => e.context(crate::repo::LandedPartway {
-                label: label.to_string(),
+            Ok(()) => e.context(LandedPartway {
+                label: rewrite.label.to_string(),
             }),
             Err(journal_err) => e.context(format!(
                 "the branch moved, and recording that for undo failed: {journal_err:#}"
             )),
         }
+    }
+
+    /// The tip a failed `rewrite` left the branch on, when that is something
+    /// [`Self::record_landed_partway`] has to record: not when the branch is
+    /// still where the call started, and not for a fold.
+    fn landed_tip(&self, rewrite: &Rewrite<'_>) -> Option<Oid> {
+        let tip = self.head_oid().ok()?;
+        if &tip == rewrite.resumed_from {
+            return None;
+        }
+        let is_fold = journal::worktree_source(self)
+            .ok()
+            .flatten()
+            .is_some_and(|snapshot| rewrite.tip_before == &snapshot.temp_oid);
+        (!is_fold).then_some(tip)
     }
 
     /// The undo entry for a rewrite that moved the branch to `tip` and then
@@ -167,11 +185,13 @@ impl Git2Repo {
     /// unstage them.
     fn record_landed_undo(
         &mut self,
-        label: &str,
-        tip_before: &Oid,
+        rewrite: &Rewrite<'_>,
         tip: &Oid,
         started_from: StartedFrom,
     ) -> Result<()> {
+        let Rewrite {
+            label, tip_before, ..
+        } = *rewrite;
         if matches!(started_from, StartedFrom::UserChanges) || !self.is_worktree_dirty()? {
             return journal::record_undo(self, label, tip_before, tip);
         }
@@ -286,9 +306,7 @@ impl Git2Repo {
     ) -> Result<()> {
         if let Err(e) = result {
             return Err(self.record_landed_partway(
-                label,
-                tip_before,
-                tip_before,
+                &Rewrite::from_tip(label, tip_before),
                 StartedFrom::UserChanges,
                 e,
             ));

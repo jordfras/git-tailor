@@ -56,6 +56,8 @@ mod stage_op;
 mod stash;
 mod worktree_write;
 
+use record::Rewrite;
+
 /// Whether [`Git2Repo::enable_flushing_writes_to_disk`] was called; process-wide,
 /// as libgit2's own setting is.
 static FLUSHING_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -245,7 +247,7 @@ impl RepoWrite for Git2Repo {
         self.refuse_if_cannot_start(head_oid)?;
         self.refuse_dropping(commit_oid, head_oid)?;
         let outcome = drop_op::drop_commit(self, commit_oid, head_oid);
-        self.journaled("Drop", head_oid, head_oid, outcome)
+        self.journaled(Rewrite::from_tip("Drop", head_oid), outcome)
     }
 
     fn begin_edit(&mut self, commit_oid: &Oid, head_oid: &Oid) -> Result<()> {
@@ -285,17 +287,21 @@ impl RepoWrite for Git2Repo {
         if state.autofixup_context.is_some() {
             let outcome = autofixup_op::continue_autofixup(self, state);
             return self.journaled(
-                autofixup_op::LABEL,
-                &state.original_branch_oid,
-                &state.new_tip_oid,
+                Rewrite {
+                    label: autofixup_op::LABEL,
+                    tip_before: &state.original_branch_oid,
+                    resumed_from: &state.new_tip_oid,
+                },
                 outcome,
             );
         }
         let outcome = conflict::rebase_continue(self, state);
         self.journaled(
-            &state.operation_label,
-            &state.original_branch_oid,
-            &state.new_tip_oid,
+            Rewrite {
+                label: &state.operation_label,
+                tip_before: &state.original_branch_oid,
+                resumed_from: &state.new_tip_oid,
+            },
             outcome,
         )
     }
@@ -451,7 +457,7 @@ impl RepoWrite for Git2Repo {
     ) -> Result<super::RebaseOutcome> {
         self.refuse_if_cannot_start(head_oid)?;
         let outcome = move_op::move_commit(self, commit_oid, insert_after_oid, head_oid);
-        self.journaled("Move", head_oid, head_oid, outcome)
+        self.journaled(Rewrite::from_tip("Move", head_oid), outcome)
     }
 
     fn squash_commits(
@@ -463,7 +469,7 @@ impl RepoWrite for Git2Repo {
     ) -> Result<super::RebaseOutcome> {
         self.refuse_if_cannot_start(head_oid)?;
         let outcome = squash_op::squash_commits(self, source_oid, target_oid, message, head_oid);
-        self.journaled("Squash", head_oid, head_oid, outcome)
+        self.journaled(Rewrite::from_tip("Squash", head_oid), outcome)
     }
 
     fn stage_file(&mut self, path: &Path) -> Result<()> {
@@ -526,9 +532,11 @@ impl RepoWrite for Git2Repo {
                 autofixup_ctx,
             );
             return self.journaled(
-                autofixup_op::LABEL,
-                original_branch_oid,
-                &resumed_from,
+                Rewrite {
+                    label: autofixup_op::LABEL,
+                    tip_before: original_branch_oid,
+                    resumed_from: &resumed_from,
+                },
                 outcome,
             );
         }
@@ -537,9 +545,11 @@ impl RepoWrite for Git2Repo {
         // can raise a second dialog from this very call.
         let outcome = squash_op::squash_finalize(self, ctx, message, original_branch_oid);
         self.journaled(
-            ctx.squash_mode.label(),
-            original_branch_oid,
-            &resumed_from,
+            Rewrite {
+                label: ctx.squash_mode.label(),
+                tip_before: original_branch_oid,
+                resumed_from: &resumed_from,
+            },
             outcome,
         )
     }
@@ -554,7 +564,7 @@ impl RepoWrite for Git2Repo {
         self.refuse_if_cannot_start(head_oid)?;
         let outcome =
             autofixup_op::autofixup(self, head_oid, reference_oid, pairs, message_overrides);
-        self.journaled(autofixup_op::LABEL, head_oid, head_oid, outcome)
+        self.journaled(Rewrite::from_tip(autofixup_op::LABEL, head_oid), outcome)
     }
 }
 
