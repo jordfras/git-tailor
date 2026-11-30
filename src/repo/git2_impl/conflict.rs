@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use super::super::{ConflictState, InProgress, RebaseOutcome, Resume};
 use super::Git2Repo;
 use super::cherry_pick::{ChainCtx, advance_and_finish};
+use super::commit_write::NewCommit;
 use crate::Oid;
 
 pub(super) fn rebase_continue(repo: &mut Git2Repo, state: &ConflictState) -> Result<RebaseOutcome> {
@@ -77,13 +78,13 @@ pub(super) fn rebase_continue(repo: &mut Git2Repo, state: &ConflictState) -> Res
         } else {
             vec![repo.inner.find_commit(tip_oid)?]
         };
-        repo.commit_preserving_message(
-            &conflicting_commit.author(),
-            conflicting_commit.message_bytes().as_bstr(),
-            conflicting_commit.message_encoding().ok().flatten(),
-            &new_tree,
-            &parents.iter().collect::<Vec<_>>(),
-        )?
+        repo.commit_preserving_message(NewCommit {
+            author: &conflicting_commit.author(),
+            message: conflicting_commit.message_bytes().as_bstr(),
+            encoding: conflicting_commit.message_encoding().ok().flatten(),
+            tree: &new_tree,
+            parents: &parents.iter().collect::<Vec<_>>(),
+        })?
     };
 
     // Continue cherry-picking remaining descendants.

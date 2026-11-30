@@ -22,6 +22,7 @@ use bstr::BStr;
 use super::super::{ConflictState, RebaseOutcome, Resume, SquashContext};
 use super::Git2Repo;
 use super::cherry_pick::{ChainCtx, ConflictBase, advance_and_finish, base_conflict_state};
+use super::commit_write::NewCommit;
 use super::conflict;
 use crate::Oid;
 use crate::app::SquashMode;
@@ -67,13 +68,13 @@ pub(super) fn squash_commits(
                     .map(|oid| repo.inner.find_commit(oid))
                     .transpose()?;
                 let parents: Vec<&git2::Commit<'_>> = base_commit.iter().collect();
-                repo.commit_preserving_message(
-                    &target_commit.author(),
+                repo.commit_preserving_message(NewCommit {
+                    author: &target_commit.author(),
                     message,
-                    super::reword_op::encoding_for(&target_commit, message),
-                    &combined_tree,
-                    &parents,
-                )?
+                    encoding: super::reword_op::encoding_for(&target_commit, message),
+                    tree: &combined_tree,
+                    parents: &parents,
+                })?
             };
 
             let all_descendants =
@@ -111,13 +112,13 @@ pub(super) fn squash_commits(
             .map(|oid| repo.inner.find_commit(oid))
             .transpose()?;
         let parents: Vec<&git2::Commit<'_>> = base_commit.iter().collect();
-        repo.commit_preserving_message(
-            &target_commit.author(),
+        repo.commit_preserving_message(NewCommit {
+            author: &target_commit.author(),
             message,
-            super::reword_op::encoding_for(&target_commit, message),
-            &combined_tree,
-            &parents,
-        )?
+            encoding: super::reword_op::encoding_for(&target_commit, message),
+            tree: &combined_tree,
+            parents: &parents,
+        })?
     };
 
     let all_descendants = repo.replay_range(Some(inputs.target_git_oid), inputs.head_git_oid)?;
@@ -211,13 +212,13 @@ pub(super) fn squash_finalize(
             .map(|oid| repo.inner.find_commit(git2::Oid::from(oid)))
             .transpose()?;
         let parents: Vec<&git2::Commit<'_>> = base_commit.iter().collect();
-        repo.commit_preserving_message(
-            &target_commit.author(),
+        repo.commit_preserving_message(NewCommit {
+            author: &target_commit.author(),
             message,
-            super::reword_op::encoding_for(&target_commit, message),
-            &combined_tree,
-            &parents,
-        )?
+            encoding: super::reword_op::encoding_for(&target_commit, message),
+            tree: &combined_tree,
+            parents: &parents,
+        })?
     };
 
     let descendants: Vec<git2::Oid> = ctx.descendant_oids.iter().map(git2::Oid::from).collect();

@@ -21,6 +21,7 @@ use bstr::ByteSlice;
 
 use super::super::{ConflictState, RebaseOutcome, Resume};
 use super::Git2Repo;
+use super::commit_write::NewCommit;
 use super::conflict;
 use crate::Oid;
 
@@ -57,13 +58,13 @@ impl Git2Repo {
         let new_tree = repo.find_tree(new_tree_oid)?;
         // Byte for byte: a replayed commit's message is not ours to edit, and
         // one we cannot read is still not empty.
-        let picked = self.commit_preserving_message(
-            &desc.author(),
-            desc.message_bytes().as_bstr(),
-            desc.message_encoding().ok().flatten(),
-            &new_tree,
-            &[onto],
-        )?;
+        let picked = self.commit_preserving_message(NewCommit {
+            author: &desc.author(),
+            message: desc.message_bytes().as_bstr(),
+            encoding: desc.message_encoding().ok().flatten(),
+            tree: &new_tree,
+            parents: &[onto],
+        })?;
         Ok(PickStep::Picked(picked))
     }
 
@@ -351,13 +352,13 @@ pub(super) fn replace_root_and_replay(
         let new_tree_oid = cherry_index.write_tree_to(&repo.inner)?;
         let new_tree = repo.inner.find_tree(new_tree_oid)?;
         let first_commit = repo.inner.find_commit(first_commit_oid)?;
-        repo.commit_preserving_message(
-            &first_commit.author(),
-            first_commit.message_bytes().as_bstr(),
-            first_commit.message_encoding().ok().flatten(),
-            &new_tree,
-            &[],
-        )?
+        repo.commit_preserving_message(NewCommit {
+            author: &first_commit.author(),
+            message: first_commit.message_bytes().as_bstr(),
+            encoding: first_commit.message_encoding().ok().flatten(),
+            tree: &new_tree,
+            parents: &[],
+        })?
     };
 
     let ctx = ChainCtx {

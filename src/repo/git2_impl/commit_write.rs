@@ -27,6 +27,17 @@ enum Side {
     Committer,
 }
 
+/// What [`Git2Repo::commit_preserving_message`] writes: everything in a commit
+/// but its committer, which is always [`Git2Repo::committer`].
+pub(super) struct NewCommit<'a> {
+    pub author: &'a git2::Signature<'a>,
+    pub message: &'a BStr,
+    /// The `encoding` header, for a message that is not UTF-8.
+    pub encoding: Option<&'a str>,
+    pub tree: &'a git2::Tree<'a>,
+    pub parents: &'a [&'a git2::Commit<'a>],
+}
+
 impl Git2Repo {
     // Not only a missing name: an unparseable `GIT_*_DATE` fails here too.
     const NO_IDENTITY: &str = "failed to build commit signature (check user.name / user.email \
@@ -92,14 +103,14 @@ impl Git2Repo {
     /// content would be a lie. `git rebase` drops them the same way.
     ///
     /// The committer is never taken from the original: see [`Self::committer`].
-    pub(super) fn commit_preserving_message(
-        &self,
-        author: &git2::Signature<'_>,
-        message: &BStr,
-        encoding: Option<&str>,
-        tree: &git2::Tree<'_>,
-        parents: &[&git2::Commit<'_>],
-    ) -> Result<git2::Oid> {
+    pub(super) fn commit_preserving_message(&self, commit: NewCommit<'_>) -> Result<git2::Oid> {
+        let NewCommit {
+            author,
+            message,
+            encoding,
+            tree,
+            parents,
+        } = commit;
         let buffer = self
             .inner
             .commit_create_buffer(author, &self.committer()?, "", tree, parents)

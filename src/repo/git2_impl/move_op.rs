@@ -21,6 +21,7 @@ use bstr::ByteSlice;
 use super::super::RebaseOutcome;
 use super::Git2Repo;
 use super::cherry_pick::{ChainCtx, advance_and_finish, replace_root_and_replay};
+use super::commit_write::NewCommit;
 use super::guards::Target;
 use crate::Oid;
 
@@ -132,13 +133,13 @@ fn plan_move_to_root(
     let new_tree_oid = new_idx.write_tree_to(&repo.inner)?;
     let new_tree = repo.inner.find_tree(new_tree_oid)?;
 
-    let new_root_oid = repo.commit_preserving_message(
-        &commit.author(),
-        commit.message_bytes().as_bstr(),
-        commit.message_encoding().ok().flatten(),
-        &new_tree,
-        &[], // no parents — this becomes the new root
-    )?;
+    let new_root_oid = repo.commit_preserving_message(NewCommit {
+        author: &commit.author(),
+        message: commit.message_bytes().as_bstr(),
+        encoding: commit.message_encoding().ok().flatten(),
+        tree: &new_tree,
+        parents: &[], // no parents — this becomes the new root
+    })?;
 
     let remaining: Vec<git2::Oid> = all_oids
         .into_iter()

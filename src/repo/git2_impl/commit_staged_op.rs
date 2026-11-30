@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 use bstr::BStr;
 
 use super::Git2Repo;
+use super::commit_write::NewCommit;
 use crate::Oid;
 
 /// Commit whatever is staged in the index with `message`, using the current HEAD
@@ -60,8 +61,14 @@ pub(super) fn commit_staged(repo: &mut Git2Repo, message: &BStr) -> Result<Optio
             .inner
             .find_commit(parent_oid)
             .context("failed to read HEAD commit")?;
-        repo.commit_preserving_message(&author, message, None, &tree, &[&parent])
-            .context("failed to create commit")?
+        repo.commit_preserving_message(NewCommit {
+            author: &author,
+            message,
+            encoding: None,
+            tree: &tree,
+            parents: &[&parent],
+        })
+        .context("failed to create commit")?
     };
     repo.advance_branch_ref(new_oid, "git-tailor: commit staged changes")?;
     Ok(Some(new_oid.into()))

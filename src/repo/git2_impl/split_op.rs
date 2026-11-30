@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use crate::{Oid, SwapGroups, fragmap};
 
 use super::Git2Repo;
+use super::commit_write::NewCommit;
 use super::hunks;
 use super::reads;
 use super::reword_op;
@@ -980,13 +981,13 @@ fn commit_with_message(
         None => vec![],
     };
     let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
-    repo.commit_preserving_message(
-        &original.author(),
+    repo.commit_preserving_message(NewCommit {
+        author: &original.author(),
         message,
         encoding,
-        &new_tree,
-        &parent_refs,
-    )
+        tree: &new_tree,
+        parents: &parent_refs,
+    })
 }
 
 /// New-or-old path of a delta, owned.
