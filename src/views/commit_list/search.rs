@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The commit list's search bar: typing the query and drawing the bar.
+//! The commit list's search bar: typing the query and drawing the bar.
 
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{
