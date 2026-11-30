@@ -336,55 +336,55 @@ impl Git2Repo {
         // from a stale cache is how a tracked file gets mistaken for theirs — or
         // theirs for a tracked file.
         index.read(false).context("failed to refresh index")?;
-        let mut collisions = Vec::new();
-        for (path, blob) in incoming {
-            let path = path.as_path();
-            // Every stage, not just 0: mid-conflict the index holds the path at
-            // stages 1-3 and nothing at 0, and a file git is in the middle of
-            // merging is emphatically not untracked.
-            if (0..=3).any(|stage| index.get_path(path, stage).is_some()) {
-                continue;
-            }
-            let full = workdir.join(path);
-            match full.symlink_metadata() {
-                // A directory where a file returns: the checkout replaces the
-                // whole thing. An empty one is nothing to lose; anything inside
-                // is the user's. A real submodule never reaches this — its
-                // gitlink is in the index, and the check above took it.
-                Ok(meta) if meta.is_dir() => {
-                    if std::fs::read_dir(&full).is_ok_and(|mut d| d.next().is_some()) {
-                        collisions.push(path.display().to_string());
-                    }
-                }
-                // A file or a symlink. A symlink counts deliberately: git
-                // tracked the path as a file, and following the link would
-                // judge it by whatever it points at.
-                //
-                // Identical content is not a collision — the checkout is a
-                // no-op. Hashed without filters, so a checkout-filtered file
-                // can read as different and be reported. Erring that way is the
-                // safe one: the user is asked about a file, not silently
-                // relieved of it.
-                Ok(_) => {
-                    if !git2::Oid::hash_file(git2::ObjectType::Blob, &full)
-                        .is_ok_and(|oid| oid == blob)
-                    {
-                        collisions.push(path.display().to_string());
-                    }
-                }
-                // Nothing there — the ordinary case, unless a *parent* of the
-                // path is occupied by a file, which is why nothing can be there.
-                // The checkout has to remove that file to make the directory.
-                Err(_) => {
-                    if let Some(blocked) = Self::blocking_ancestor(&index, workdir, path) {
-                        collisions.push(blocked);
-                    }
-                }
-            }
-        }
+        let mut collisions: Vec<String> = incoming
+            .iter()
+            .filter_map(|(path, blob)| Self::collision_at(&index, workdir, path, *blob))
+            .collect();
         collisions.sort();
         collisions.dedup();
         Ok(collisions)
+    }
+
+    /// The untracked work, if any, that writing `blob` at `path` would destroy:
+    /// `path` itself, or the file standing where it needs a directory.
+    fn collision_at(
+        index: &git2::Index,
+        workdir: &Path,
+        path: &Path,
+        blob: git2::Oid,
+    ) -> Option<String> {
+        // Every stage, not just 0: mid-conflict the index holds the path at
+        // stages 1-3 and nothing at 0, and a file git is in the middle of
+        // merging is emphatically not untracked.
+        if (0..=3).any(|stage| index.get_path(path, stage).is_some()) {
+            return None;
+        }
+        let full = workdir.join(path);
+        let occupied = match full.symlink_metadata() {
+            // A directory where a file returns: the checkout replaces the whole
+            // thing. An empty one is nothing to lose; anything inside is the
+            // user's. A real submodule never reaches this — its gitlink is in
+            // the index, and the check above took it.
+            Ok(meta) if meta.is_dir() => {
+                std::fs::read_dir(&full).is_ok_and(|mut d| d.next().is_some())
+            }
+            // A file or a symlink. A symlink counts deliberately: git tracked
+            // the path as a file, and following the link would judge it by
+            // whatever it points at.
+            //
+            // Identical content is not a collision — the checkout is a no-op.
+            // Hashed without filters, so a checkout-filtered file can read as
+            // different and be reported. Erring that way is the safe one: the
+            // user is asked about a file, not silently relieved of it.
+            Ok(_) => {
+                !git2::Oid::hash_file(git2::ObjectType::Blob, &full).is_ok_and(|oid| oid == blob)
+            }
+            // Nothing there — the ordinary case, unless a *parent* of the path
+            // is occupied by a file, which is why nothing can be there. The
+            // checkout has to remove that file to make the directory.
+            Err(_) => return Self::blocking_ancestor(index, workdir, path),
+        };
+        occupied.then(|| path.display().to_string())
     }
 
     /// The untracked file standing where `path` needs a directory, if any.
