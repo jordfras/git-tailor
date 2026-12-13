@@ -105,29 +105,23 @@ struct HunkInfo {
 /// Kept for tests that operate on individual commits.
 #[cfg(test)]
 fn extract_spans(commit_diff: &CommitDiff) -> Vec<FileSpan> {
-    let mut spans = Vec::new();
-
-    for (file_idx, file) in commit_diff.files.iter().enumerate() {
-        let path = match &file.new_path {
-            Some(p) => p.clone(),
-            None => continue,
-        };
-
-        for hunk in &file.hunks {
-            if hunk.new_lines == 0 {
-                continue;
-            }
-
-            spans.push(FileSpan {
-                path: path.clone(),
-                file: FileId::numbered(file_idx),
-                start_line: hunk.new_start,
-                end_line: hunk.new_start + hunk.new_lines - 1,
-            });
-        }
-    }
-
-    spans
+    commit_diff
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(file_idx, file)| Some((file_idx, file.new_path.as_ref()?, file)))
+        .flat_map(|(file_idx, path, file)| {
+            file.hunks
+                .iter()
+                .filter(|hunk| hunk.new_lines > 0)
+                .map(move |hunk| FileSpan {
+                    path: path.clone(),
+                    file: FileId::numbered(file_idx),
+                    start_line: hunk.new_start,
+                    end_line: hunk.new_start + hunk.new_lines - 1,
+                })
+        })
+        .collect()
 }
 
 /// The kind of change a commit makes to a code region.
@@ -260,7 +254,7 @@ pub fn build_fragmap(
     }
 
     let commits: Vec<VirtualOid> = commit_diffs.iter().map(|d| d.commit.oid.clone()).collect();
-    let matrix = build_matrix(&commits, &clusters, commit_diffs, &lineages, progress)?;
+    let matrix = build_matrix(&clusters, commit_diffs, &lineages, progress)?;
     Some(FragMap {
         commits,
         clusters,
@@ -545,43 +539,40 @@ impl FragMap {
 /// For each (commit, cluster), determine if the commit touches the cluster
 /// and if so, classify the touch as Added/Modified/Deleted.
 fn build_matrix(
-    commits: &[VirtualOid],
     clusters: &[SpanCluster],
     commit_diffs: &[CommitDiff],
     lineages: &FileLineages,
     progress: &mut impl FnMut(FragMapProgress) -> bool,
 ) -> Option<Vec<Vec<TouchKind>>> {
-    let total = commits.len();
-    let mut matrix = vec![vec![TouchKind::None; clusters.len()]; total];
-
-    for (commit_idx, commit_oid) in commits.iter().enumerate() {
+    let total = commit_diffs.len();
+    let mut matrix = Vec::with_capacity(total);
+    for (commit_idx, commit_diff) in commit_diffs.iter().enumerate() {
         if !progress(FragMapProgress::BuildingMatrix {
             commits_done: commit_idx,
             commits_total: total,
         }) {
             return None;
         }
-        let commit_diff = &commit_diffs[commit_idx];
-
-        for (cluster_idx, cluster) in clusters.iter().enumerate() {
-            if cluster.commit_oids.contains(commit_oid) {
-                matrix[commit_idx][cluster_idx] =
-                    determine_touch_kind(commit_idx, commit_diff, cluster, lineages);
-            }
-        }
+        let row = clusters
+            .iter()
+            .map(|cluster| determine_touch_kind(commit_idx, commit_diff, cluster, lineages))
+            .collect();
+        matrix.push(row);
     }
-
     Some(matrix)
 }
 
 /// Determine how a commit touches a cluster (Added/Modified/Deleted), from
-/// the status of its change to the cluster's file.
+/// the status of its change to the cluster's file, or `None` if it does not.
 fn determine_touch_kind(
     commit_idx: usize,
     commit_diff: &CommitDiff,
     cluster: &SpanCluster,
     lineages: &FileLineages,
 ) -> TouchKind {
+    if !cluster.commit_oids.contains(&commit_diff.commit.oid) {
+        return TouchKind::None;
+    }
     for cluster_span in &cluster.spans {
         let change = (0..commit_diff.files.len()).find(|&change| {
             lineages.of(CommitPos(commit_idx), ChangePos(change)) == cluster_span.file
