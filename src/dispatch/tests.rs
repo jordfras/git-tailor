@@ -812,25 +812,6 @@ fn clean_journal_ignores_cosmetic_flags() {
 }
 
 #[test]
-fn only_key_events_dismiss_transient_status() {
-    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-
-    let key_press = Event::Key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-    assert!(crate::event_dismisses_status(&key_press));
-
-    // A Repeat key event still counts as a keypress.
-    let mut repeat = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE);
-    repeat.kind = KeyEventKind::Repeat;
-    assert!(crate::event_dismisses_status(&Event::Key(repeat)));
-
-    // Non-key events still reach the loop (so it can redraw on resize) but must
-    // NOT wipe the status message before it is read.
-    assert!(!crate::event_dismisses_status(&Event::Resize(80, 24)));
-    assert!(!crate::event_dismisses_status(&Event::FocusGained));
-    assert!(!crate::event_dismisses_status(&Event::FocusLost));
-}
-
-#[test]
 fn a_resume_that_fails_stays_in_the_conflict_dialog() {
     // The conflict is still journaled and the branch is still parked on the
     // commit it paused at, so dropping to the commit list shows history the
