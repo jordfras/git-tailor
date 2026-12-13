@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use clap::builder::BoolishValueParser;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::engine::ArgValueCandidates;
 
@@ -49,6 +50,9 @@ const AFTER_HELP: &str = "Tip: git-tailor uses your Git editor to edit commit me
 #[command(
     //name = "gt",
     version,
+    // A subcommand runs instead of everything else, so an argument before it
+    // would be dropped without a word.
+    args_conflicts_with_subcommands = true,
     help_template = "{name} {version}\n{about-with-newline}\n{usage-heading} {usage}\n\n{all-args}{after-help}",
     after_help = AFTER_HELP,
 )]
@@ -69,7 +73,7 @@ pub struct Cli {
     pub base: Option<String>,
 
     /// Display commits in reverse order (HEAD at top).
-    #[arg(short, long, env = "GT_REVERSE")]
+    #[arg(short, long, env = "GT_REVERSE", value_parser = BoolishValueParser::new())]
     pub reverse: bool,
 
     /// Never stash: refuse a dirty tree, and Staged or Unstaged folds while
@@ -83,7 +87,7 @@ pub struct Cli {
     ///
     /// Untracked files are left where they are either way. An operation that
     /// would check out over one is refused outright.
-    #[arg(long, env = "GT_NO_STASH")]
+    #[arg(long, env = "GT_NO_STASH", value_parser = BoolishValueParser::new())]
     pub no_stash: bool,
 
     /// Don't flush git objects and refs to disk as they are written.
@@ -92,7 +96,7 @@ pub struct Cli {
     /// at it, so a power cut cannot leave a branch or stash naming something that
     /// was never stored. That costs a few milliseconds per commit. The operation
     /// journal is flushed either way.
-    #[arg(long, env = "GT_NO_FSYNC")]
+    #[arg(long, env = "GT_NO_FSYNC", value_parser = BoolishValueParser::new())]
     pub no_fsync: bool,
 
     /// Show all hunk group columns without deduplication.
@@ -100,7 +104,7 @@ pub struct Cli {
     /// By default the hunk group matrix merges columns whose set of touching
     /// commits is identical, producing a compact view. With this flag every
     /// raw hunk group gets its own column.
-    #[arg(short = 'f', long, env = "GT_FULL")]
+    #[arg(short = 'f', long, env = "GT_FULL", value_parser = BoolishValueParser::new())]
     pub full: bool,
 
     /// Print the hunk group matrix to stdout and exit without launching the TUI.
@@ -214,6 +218,26 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Which way this command line runs. clap refuses any two of these
+    /// together, so the order below decides nothing.
+    pub fn run_mode(&self) -> RunMode {
+        if let Some(Commands::Completions { shell, install }) = self.command {
+            RunMode::Completions { shell, install }
+        } else if self.check_update {
+            RunMode::CheckUpdate
+        } else if self.clean_journal {
+            RunMode::CleanJournal
+        } else if self.list_rescued {
+            RunMode::ListRescued
+        } else if self.drop_rescued {
+            RunMode::DropRescued
+        } else if self.static_output {
+            RunMode::Static
+        } else {
+            RunMode::Tui
+        }
+    }
+
     /// Resolve the runtime palette from `--palette`. A built-in name maps to its
     /// scheme; any other value is a path to a Windows Terminal scheme file,
     /// which is read and parsed here (either can fail, hence the `Result`).
@@ -260,6 +284,20 @@ fn parse_palette(value: &str) -> std::result::Result<PaletteArg, String> {
         "dark+" | "dark-plus" => PaletteArg::DarkPlus,
         path => PaletteArg::File(PathBuf::from(path)),
     })
+}
+
+/// The ways `gt` can run. Each is the whole run, so exactly one applies.
+pub enum RunMode {
+    Completions {
+        shell: CompletionShell,
+        install: bool,
+    },
+    CheckUpdate,
+    CleanJournal,
+    ListRescued,
+    DropRescued,
+    Static,
+    Tui,
 }
 
 /// Maintenance subcommands that run instead of the interactive TUI.
@@ -340,6 +378,22 @@ mod tests {
                 help.contains("Staged") && help.contains("Unstaged"),
                 "{help}"
             );
+        }
+    }
+
+    #[test]
+    fn completions_parses_on_its_own() {
+        assert!(Cli::try_parse_from(["gt", "completions", "--shell", "bash"]).is_ok());
+    }
+
+    #[test]
+    fn completions_refuses_arguments_before_it() {
+        for args in [
+            ["gt", "--clean-journal", "completions", "--shell", "bash"],
+            ["gt", "--static", "completions", "--shell", "bash"],
+            ["gt", "main", "completions", "--shell", "bash"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
     }
 

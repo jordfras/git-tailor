@@ -87,6 +87,37 @@ impl SessionLock {
     }
 }
 
+/// Take the session lock, or explain why git-tailor is not going to run.
+///
+/// A refusal is not an error in the repository — it is another git-tailor doing
+/// its job — so it exits cleanly with a message rather than a backtrace.
+pub fn acquire_or_exit(git_dir: &Path) -> Result<SessionLock> {
+    match SessionLock::acquire(git_dir) {
+        Ok(lock) => Ok(lock),
+        Err(LockRefusal::Busy) => {
+            eprintln!(
+                "Another git-tailor is already running in this working tree.\n\
+                 Finish or quit that one first: two at once would each rewrite\n\
+                 history the other is in the middle of, and one would mistake\n\
+                 the other's paused operation for a crash to recover from."
+            );
+            std::process::exit(1);
+        }
+        // Not fatal: a read-only `.git`, or a filesystem without locking, would
+        // otherwise make git-tailor refuse to run at all — trading "no
+        // protection" for "no tool". Say so once and carry on as it did before
+        // the lock existed.
+        Err(LockRefusal::Unavailable(e)) => {
+            eprintln!(
+                "Warning: could not take the git-tailor session lock ({e:#}).\n\
+                 Continuing without it — take care not to run a second\n\
+                 git-tailor in this working tree."
+            );
+            Ok(SessionLock::unlocked())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
