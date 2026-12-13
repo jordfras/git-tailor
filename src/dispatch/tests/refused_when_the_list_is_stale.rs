@@ -15,10 +15,11 @@
 //! See [`crate::dispatch::listed_tip`].
 
 use super::*;
-use crate::dispatch::rewrite::handle_execute_move;
+use crate::dispatch::rewrite::{handle_execute_move, prepare_source};
 use crate::dispatch::split::{
     handle_execute_split_out_files, handle_execute_split_out_hunks, handle_prepare_split,
 };
+use crate::mock_repo::LiftOutcome;
 
 /// A list loaded from `bbbb…`, while the mock's HEAD is `aaaa…`.
 fn stale() -> AppState {
