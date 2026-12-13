@@ -27,74 +27,98 @@ pub(super) mod random;
 mod spans;
 mod squash;
 
-fn make_commit_info() -> CommitInfo {
-    CommitInfo {
-        oid: VirtualOid::Real(Oid::from("abc123")),
-        summary: "Test commit".to_string(),
-        summary_key: "Test commit".into(),
-        author: Some("Test Author".to_string()),
-        date: Some("123456789".to_string()),
-        parent_oids: vec![],
-        message: "Test commit".to_string(),
-        author_email: Some("test@example.com".to_string()),
-        author_date: Some(time::OffsetDateTime::from_unix_timestamp(123456789).unwrap()),
-        committer: Some("Test Committer".to_string()),
-        committer_email: Some("committer@example.com".to_string()),
-        commit_date: Some(time::OffsetDateTime::from_unix_timestamp(123456789).unwrap()),
-    }
-}
-
-fn make_commit_info_with_oid(oid: &str) -> CommitInfo {
+/// A commit whose oid is `oid`, with placeholder details.
+fn make_commit_info(oid: &str) -> CommitInfo {
+    let date = time::OffsetDateTime::from_unix_timestamp(123456789).unwrap();
     CommitInfo {
         oid: VirtualOid::Real(Oid::from(oid)),
-        summary: format!("Commit {}", oid),
-        summary_key: bstr::BString::from(format!("Commit {}", oid)),
+        summary: format!("Commit {oid}"),
+        summary_key: bstr::BString::from(format!("Commit {oid}")),
         author: Some("Test Author".to_string()),
         date: Some("123456789".to_string()),
         parent_oids: vec![],
-        message: format!("Commit {}", oid),
+        message: format!("Commit {oid}"),
         author_email: Some("test@example.com".to_string()),
-        author_date: Some(time::OffsetDateTime::from_unix_timestamp(123456789).unwrap()),
+        author_date: Some(date),
         committer: Some("Test Committer".to_string()),
         committer_email: Some("committer@example.com".to_string()),
-        commit_date: Some(time::OffsetDateTime::from_unix_timestamp(123456789).unwrap()),
+        commit_date: Some(date),
     }
 }
 
-fn make_file_diff(
-    old_path: Option<&str>,
-    new_path: Option<&str>,
-    old_start: u32,
-    old_lines: u32,
-    new_start: u32,
-    new_lines: u32,
-) -> FileDiff {
-    FileDiff {
-        old_path: old_path.map(PathBuf::from),
-        new_path: new_path.map(PathBuf::from),
-        // Derived, not hardcoded: `determine_touch_kind` reads the status, so a
-        // fixture that says `Modified` for every shape cannot exercise it. (A
-        // real libgit2 add sets both paths *and* `Added`; what matters here is
-        // that the two agree.)
-        status: match (old_path, new_path) {
-            (None, Some(_)) => crate::DeltaStatus::Added,
-            (Some(_), None) => crate::DeltaStatus::Deleted,
-            _ => crate::DeltaStatus::Modified,
-        },
-        is_binary: false,
-        hunks: vec![Hunk {
+impl Hunk {
+    /// A hunk without lines, from its header in git's notation: `-3,3 +3,4` is
+    /// three lines from line 3 becoming four.
+    fn from_header(header: &str) -> Self {
+        let parse = |side: Option<&str>, sign: char| -> Option<(u32, u32)> {
+            let (start, lines) = side?.strip_prefix(sign)?.split_once(',')?;
+            Some((start.parse().ok()?, lines.parse().ok()?))
+        };
+        let mut sides = header.split(' ');
+        let (Some((old_start, old_lines)), Some((new_start, new_lines)), None) = (
+            parse(sides.next(), '-'),
+            parse(sides.next(), '+'),
+            sides.next(),
+        ) else {
+            panic!("not a hunk header: {header:?}");
+        };
+        Hunk {
             old_start,
             old_lines,
             new_start,
             new_lines,
             lines: vec![],
-        }],
+        }
     }
+}
+
+fn file_diff(
+    old_path: Option<&Path>,
+    new_path: Option<&Path>,
+    status: crate::DeltaStatus,
+    hunk: Hunk,
+) -> FileDiff {
+    FileDiff {
+        old_path: old_path.map(Path::to_path_buf),
+        new_path: new_path.map(Path::to_path_buf),
+        status,
+        is_binary: false,
+        hunks: vec![hunk],
+    }
+}
+
+impl FileDiff {
+    fn and_hunk(mut self, hunk: Hunk) -> Self {
+        self.hunks.push(hunk);
+        self
+    }
+}
+
+fn modified(path: impl AsRef<Path>, hunk: Hunk) -> FileDiff {
+    let path = path.as_ref();
+    file_diff(Some(path), Some(path), crate::DeltaStatus::Modified, hunk)
+}
+
+fn added(path: impl AsRef<Path>, hunk: Hunk) -> FileDiff {
+    file_diff(None, Some(path.as_ref()), crate::DeltaStatus::Added, hunk)
+}
+
+fn deleted(path: impl AsRef<Path>, hunk: Hunk) -> FileDiff {
+    file_diff(Some(path.as_ref()), None, crate::DeltaStatus::Deleted, hunk)
+}
+
+fn renamed(old_path: impl AsRef<Path>, new_path: impl AsRef<Path>, hunk: Hunk) -> FileDiff {
+    file_diff(
+        Some(old_path.as_ref()),
+        Some(new_path.as_ref()),
+        crate::DeltaStatus::Renamed,
+        hunk,
+    )
 }
 
 fn make_commit_diff(oid: &str, files: Vec<FileDiff>) -> CommitDiff {
     CommitDiff {
-        commit: make_commit_info_with_oid(oid),
+        commit: make_commit_info(oid),
         files,
     }
 }

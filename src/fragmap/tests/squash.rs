@@ -23,11 +23,11 @@ fn test_cluster_relation_no_relation_neither_touches() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 1, 0, 1, 5)],
+            vec![modified("a.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("b.txt"), Some("b.txt"), 1, 0, 1, 5)],
+            vec![modified("b.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
     ];
 
@@ -46,25 +46,12 @@ fn test_cluster_relation_no_relation_only_one_touches() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5,
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                100,
-                0,
-                100,
-                5, // Far away, different cluster
-            )],
+            // Far away: a different cluster.
+            vec![modified("file.txt", Hunk::from_header("-100,0 +100,5"))],
         ),
     ];
 
@@ -83,25 +70,12 @@ fn test_cluster_relation_squashable_no_collisions() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5,
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                3,
-                3,
-                3,
-                4, // Overlaps with c1
-            )],
+            // Overlaps with c1.
+            vec![modified("file.txt", Hunk::from_header("-3,3 +3,4"))],
         ),
     ];
 
@@ -127,36 +101,17 @@ fn test_cluster_relation_conflicting_with_collision() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5,
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                3,
-                2,
-                3,
-                3, // Overlaps - collision
-            )],
+            // Overlaps - collision.
+            vec![modified("file.txt", Hunk::from_header("-3,2 +3,3"))],
         ),
         make_commit_diff(
             "c3",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                2,
-                3,
-                2,
-                4, // Also overlaps
-            )],
+            // Also overlaps.
+            vec![modified("file.txt", Hunk::from_header("-2,3 +2,4"))],
         ),
     ];
 
@@ -183,11 +138,11 @@ fn test_cluster_relation_invalid_indices() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 1, 0, 1, 5)],
+            vec![modified("a.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 3, 2, 3, 3)],
+            vec![modified("a.txt", Hunk::from_header("-3,2 +3,3"))],
         ),
     ];
 
@@ -207,11 +162,11 @@ fn test_cluster_relation_earlier_not_less_than_later() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 1, 0, 1, 5)],
+            vec![modified("a.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 3, 2, 3, 3)],
+            vec![modified("a.txt", Hunk::from_header("-3,2 +3,3"))],
         ),
     ];
 
@@ -233,17 +188,17 @@ fn test_cluster_relation_multiple_clusters() {
         make_commit_diff(
             "c1",
             vec![
-                make_file_diff(Some("a.txt"), Some("a.txt"), 1, 0, 1, 5),
-                make_file_diff(Some("b.txt"), Some("b.txt"), 1, 0, 1, 5),
+                modified("a.txt", Hunk::from_header("-1,0 +1,5")),
+                modified("b.txt", Hunk::from_header("-1,0 +1,5")),
             ],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 3, 2, 3, 3)],
+            vec![modified("a.txt", Hunk::from_header("-3,2 +3,3"))],
         ),
         make_commit_diff(
             "c3",
-            vec![make_file_diff(Some("b.txt"), Some("b.txt"), 3, 2, 3, 3)],
+            vec![modified("b.txt", Hunk::from_header("-3,2 +3,3"))],
         ),
     ];
 
@@ -287,47 +242,19 @@ fn test_cluster_relation_squashable_with_gap() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5,
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("other.txt"),
-                Some("other.txt"),
-                1,
-                0,
-                1,
-                5,
-            )],
+            vec![modified("other.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c3",
-            vec![make_file_diff(
-                Some("another.txt"),
-                Some("another.txt"),
-                1,
-                0,
-                1,
-                5,
-            )],
+            vec![modified("another.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c4",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                3,
-                2,
-                3,
-                3,
-            )],
+            vec![modified("file.txt", Hunk::from_header("-3,2 +3,3"))],
         ),
     ];
 

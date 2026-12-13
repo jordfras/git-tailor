@@ -30,14 +30,7 @@ fn test_build_fragmap_empty_commits() {
 fn test_build_fragmap_single_commit() {
     let commits = vec![make_commit_diff(
         "c1",
-        vec![make_file_diff(
-            None, // File was added
-            Some("file.txt"),
-            0,
-            0,
-            1,
-            3,
-        )],
+        vec![added("file.txt", Hunk::from_header("-0,0 +1,3"))],
     )];
 
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -66,25 +59,12 @@ fn test_build_fragmap_overlapping_spans_merge() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5, // lines 1-5
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                3,
-                3,
-                3,
-                4, // lines 3-6 (overlaps with c1)
-            )],
+            // Overlaps with c1.
+            vec![modified("file.txt", Hunk::from_header("-3,3 +3,4"))],
         ),
     ];
 
@@ -121,25 +101,12 @@ fn test_build_fragmap_non_overlapping_separate_clusters() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5, // lines 1-5
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                10,
-                3,
-                10,
-                4, // lines 10-13 (no overlap)
-            )],
+            // No overlap.
+            vec![modified("file.txt", Hunk::from_header("-10,3 +10,4"))],
         ),
     ];
 
@@ -171,25 +138,12 @@ fn test_build_fragmap_adjacent_spans_stay_separate() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5, // lines 1-5
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                6,
-                2,
-                6,
-                3, // lines 6-8 (adjacent to c1, NOT overlapping)
-            )],
+            // Adjacent to c1, NOT overlapping.
+            vec![modified("file.txt", Hunk::from_header("-6,2 +6,3"))],
         ),
     ];
 
@@ -210,36 +164,17 @@ fn test_no_snowball_effect_on_cluster_ranges() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                1,
-                0,
-                1,
-                5, // lines 1-5
-            )],
+            vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                3,
-                5,
-                3,
-                10, // lines 3-12 (overlaps c1)
-            )],
+            // Overlaps c1.
+            vec![modified("file.txt", Hunk::from_header("-3,5 +3,10"))],
         ),
         make_commit_diff(
             "c3",
-            vec![make_file_diff(
-                Some("file.txt"),
-                Some("file.txt"),
-                50,
-                3,
-                50,
-                4, // lines 50-53 (far away, separate)
-            )],
+            // Far away, separate.
+            vec![modified("file.txt", Hunk::from_header("-50,3 +50,4"))],
         ),
     ];
 
@@ -259,25 +194,13 @@ fn test_different_functions_same_file_separate_clusters() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(
-                Some("lib.rs"),
-                Some("lib.rs"),
-                10,
-                3,
-                10,
-                5, // function foo() at lines 10-14
-            )],
+            // Function foo() at lines 10-14.
+            vec![modified("lib.rs", Hunk::from_header("-10,3 +10,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("lib.rs"),
-                Some("lib.rs"),
-                80,
-                2,
-                80,
-                4, // function bar() at lines 80-83
-            )],
+            // Function bar() at lines 80-83.
+            vec![modified("lib.rs", Hunk::from_header("-80,2 +80,4"))],
         ),
     ];
 
@@ -299,14 +222,7 @@ fn test_build_fragmap_touchkind_added() {
     // Adding a new file should produce TouchKind::Added
     let commits = vec![make_commit_diff(
         "c1",
-        vec![make_file_diff(
-            None, // old_path
-            Some("new_file.txt"),
-            0,
-            0,
-            1,
-            10,
-        )],
+        vec![added("new_file.txt", Hunk::from_header("-0,0 +1,10"))],
     )];
 
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -319,14 +235,7 @@ fn test_build_fragmap_touchkind_modified() {
     // Modifying existing lines should produce TouchKind::Modified
     let commits = vec![make_commit_diff(
         "c1",
-        vec![make_file_diff(
-            Some("file.txt"),
-            Some("file.txt"),
-            10,
-            5, // old_lines > 0
-            10,
-            6, // new_lines > 0
-        )],
+        vec![modified("file.txt", Hunk::from_header("-10,5 +10,6"))],
     )];
 
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -343,14 +252,8 @@ fn test_build_fragmap_touchkind_deleted() {
     // This test verifies the matrix generation doesn't crash with complex diffs
     let commits = vec![make_commit_diff(
         "c1",
-        vec![make_file_diff(
-            Some("file.txt"),
-            Some("file.txt"),
-            10,
-            5,
-            10,
-            2, // Shrinking the region (some deletions)
-        )],
+        // Shrinking the region (some deletions).
+        vec![modified("file.txt", Hunk::from_header("-10,5 +10,2"))],
     )];
 
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -366,18 +269,12 @@ fn test_build_fragmap_multiple_files_separate_clusters() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("a.txt"), Some("a.txt"), 1, 0, 1, 5)],
+            vec![modified("a.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(
-                Some("b.txt"),
-                Some("b.txt"),
-                1,
-                0,
-                1,
-                5, // Same line range but different file
-            )],
+            // Same line range but different file.
+            vec![modified("b.txt", Hunk::from_header("-1,0 +1,5"))],
         ),
     ];
 
@@ -403,24 +300,12 @@ fn test_build_fragmap_commit_touches_multiple_clusters() {
     // is active). BriefFragmap-style dedup merges them into one column.
     let mut c1 = make_commit_diff(
         "c1",
-        vec![make_file_diff(
-            Some("file.txt"),
-            Some("file.txt"),
-            1,
-            0,
-            1,
-            5, // lines 1-5
-        )],
+        vec![modified("file.txt", Hunk::from_header("-1,0 +1,5"))],
     );
 
-    c1.files.push(make_file_diff(
-        Some("file.txt"),
-        Some("file.txt"),
-        20,
-        0,
-        20,
-        3, // lines 20-22 (separate region)
-    ));
+    // Separate region.
+    c1.files
+        .push(modified("file.txt", Hunk::from_header("-20,0 +20,3")));
 
     let fragmap = build_fragmap(&[c1], true, &mut |_| true).unwrap();
 

@@ -21,9 +21,12 @@ use super::*;
 /// it relates to its addition, not to the renamed file's history.
 #[test]
 fn build_fragmap_keeps_a_file_added_at_a_renamed_path_apart_from_the_rename() {
-    let rename = make_commit_diff("c0", vec![make_file_diff(Some("a"), Some("b"), 1, 3, 1, 3)]);
-    let add = make_commit_diff("c1", vec![make_file_diff(None, Some("a"), 0, 0, 1, 3)]);
-    let edit = make_commit_diff("c2", vec![make_file_diff(Some("a"), Some("a"), 1, 3, 1, 3)]);
+    let rename = make_commit_diff(
+        "c0",
+        vec![renamed("a", "b", Hunk::from_header("-1,3 +1,3"))],
+    );
+    let add = make_commit_diff("c1", vec![added("a", Hunk::from_header("-0,0 +1,3"))]);
+    let edit = make_commit_diff("c2", vec![modified("a", Hunk::from_header("-1,3 +1,3"))]);
 
     let fm = build_fragmap(&[rename, add, edit], true, &mut |_| true).unwrap();
 

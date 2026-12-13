@@ -29,18 +29,18 @@ fn test_assign_hunk_groups_insertions_into_two_files_split_by_column() {
     // Two earlier commits, each creating a file.
     let lexer = make_commit_diff(
         "aaa111",
-        vec![make_file_diff(None, Some("src/lexer.rs"), 0, 0, 1, 24)],
+        vec![added("src/lexer.rs", Hunk::from_header("-0,0 +1,24"))],
     );
     let parser = make_commit_diff(
         "bbb222",
-        vec![make_file_diff(None, Some("src/parser.rs"), 0, 0, 1, 29)],
+        vec![added("src/parser.rs", Hunk::from_header("-0,0 +1,29"))],
     );
     // The commit under test inserts into both, rewriting no existing line.
     let bundled = make_commit_diff(
         "ccc333",
         vec![
-            make_file_diff(Some("src/lexer.rs"), Some("src/lexer.rs"), 8, 0, 8, 2),
-            make_file_diff(Some("src/parser.rs"), Some("src/parser.rs"), 23, 0, 23, 6),
+            modified("src/lexer.rs", Hunk::from_header("-8,0 +8,2")),
+            modified("src/parser.rs", Hunk::from_header("-23,0 +23,6")),
         ],
     );
 
@@ -118,11 +118,11 @@ fn a_deleted_region_groups_with_the_hunks_of_its_column() {
 fn assign_hunk_groups_stops_when_progress_asks_it_to() {
     let earlier = make_commit_diff(
         "aaa111",
-        vec![make_file_diff(None, Some("a.rs"), 0, 0, 1, 10)],
+        vec![added("a.rs", Hunk::from_header("-0,0 +1,10"))],
     );
     let target = make_commit_diff(
         "bbb222",
-        vec![make_file_diff(Some("a.rs"), Some("a.rs"), 3, 1, 3, 1)],
+        vec![modified("a.rs", Hunk::from_header("-3,1 +3,1"))],
     );
 
     let result = assign_hunk_groups(&[earlier, target], &Oid::from("bbb222"), &mut |_| false);
@@ -139,7 +139,7 @@ fn assign_hunk_groups_stops_when_progress_asks_it_to() {
 #[test]
 fn test_hunkless_delta_contributes_no_cluster() {
     let hunkless = CommitDiff {
-        commit: make_commit_info(),
+        commit: make_commit_info("abc123"),
         files: vec![FileDiff {
             old_path: Some("image.png".into()),
             new_path: Some("image.png".into()),
@@ -149,20 +149,8 @@ fn test_hunkless_delta_contributes_no_cluster() {
         }],
     };
     let with_hunks = CommitDiff {
-        commit: make_commit_info(),
-        files: vec![FileDiff {
-            old_path: Some("file.txt".into()),
-            new_path: Some("file.txt".into()),
-            status: crate::DeltaStatus::Modified,
-            is_binary: false,
-            hunks: vec![Hunk {
-                old_start: 1,
-                old_lines: 1,
-                new_start: 1,
-                new_lines: 1,
-                lines: vec![],
-            }],
-        }],
+        commit: make_commit_info("abc123"),
+        files: vec![modified("file.txt", Hunk::from_header("-1,1 +1,1"))],
     };
 
     assert!(extract_spans(&hunkless).is_empty());
@@ -192,8 +180,8 @@ fn clusters_come_out_in_byte_order_not_path_component_order() {
     let commits = vec![make_commit_diff(
         "c1",
         vec![
-            make_file_diff(None, Some("repo/git2_impl.rs"), 0, 0, 1, 3),
-            make_file_diff(None, Some("repo.rs"), 0, 0, 1, 3),
+            added("repo/git2_impl.rs", Hunk::from_header("-0,0 +1,3")),
+            added("repo.rs", Hunk::from_header("-0,0 +1,3")),
         ],
     )];
 

@@ -25,12 +25,9 @@ fn build_fragmap_pure_insertion_clusters_with_later_modifier() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 5, 0, 5, 10)],
+            vec![modified("f.rs", Hunk::from_header("-5,0 +5,10"))],
         ),
-        make_commit_diff(
-            "c2",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 7, 3, 7, 3)],
-        ),
+        make_commit_diff("c2", vec![modified("f.rs", Hunk::from_header("-7,3 +7,3"))]),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
     assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
@@ -42,25 +39,10 @@ fn build_fragmap_far_deletion_does_not_cluster_with_unrelated_modify() {
     // c2 only deletes lines 50-53 (far away, different region, new_lines=0).
     // c2's deletion is far from c1 → separate clusters.
     let commits = vec![
-        make_commit_diff(
-            "c1",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 1, 3, 1, 5)],
-        ),
+        make_commit_diff("c1", vec![modified("f.rs", Hunk::from_header("-1,3 +1,5"))]),
         make_commit_diff(
             "c2",
-            vec![FileDiff {
-                old_path: Some("f.rs".into()),
-                new_path: Some("f.rs".into()),
-                status: crate::DeltaStatus::Modified,
-                is_binary: false,
-                hunks: vec![Hunk {
-                    old_start: 50,
-                    old_lines: 3,
-                    new_start: 50,
-                    new_lines: 0,
-                    lines: vec![],
-                }],
-            }],
+            vec![modified("f.rs", Hunk::from_header("-50,3 +50,0"))],
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -72,20 +54,8 @@ fn build_fragmap_file_rename_cluster_is_labeled_with_the_first_path() {
     // A commit that renames foo.rs → bar.rs. The cluster is labeled with the
     // path the file was first seen under — foo.rs.
     let c1 = CommitDiff {
-        commit: make_commit_info_with_oid("c1"),
-        files: vec![FileDiff {
-            old_path: Some("foo.rs".into()),
-            new_path: Some("bar.rs".into()),
-            status: crate::DeltaStatus::Modified,
-            is_binary: false,
-            hunks: vec![Hunk {
-                old_start: 5,
-                old_lines: 3,
-                new_start: 5,
-                new_lines: 4,
-                lines: vec![],
-            }],
-        }],
+        commit: make_commit_info("c1"),
+        files: vec![renamed("foo.rs", "bar.rs", Hunk::from_header("-5,3 +5,4"))],
     };
     let fm = build_fragmap(&[c1], true, &mut |_| true).unwrap();
     assert_eq!(fm.clusters.len(), 1);
@@ -100,23 +70,11 @@ fn build_fragmap_rename_groups_old_and_new_in_same_cluster() {
     // on as bar.rs: one file.
     let c0 = make_commit_diff(
         "c0",
-        vec![make_file_diff(Some("foo.rs"), Some("foo.rs"), 1, 0, 1, 10)],
+        vec![modified("foo.rs", Hunk::from_header("-1,0 +1,10"))],
     );
     let c1 = CommitDiff {
-        commit: make_commit_info_with_oid("c1"),
-        files: vec![FileDiff {
-            old_path: Some("foo.rs".into()),
-            new_path: Some("bar.rs".into()),
-            status: crate::DeltaStatus::Modified,
-            is_binary: false,
-            hunks: vec![Hunk {
-                old_start: 5,
-                old_lines: 6,
-                new_start: 5,
-                new_lines: 8,
-                lines: vec![],
-            }],
-        }],
+        commit: make_commit_info("c1"),
+        files: vec![renamed("foo.rs", "bar.rs", Hunk::from_header("-5,6 +5,8"))],
     };
     let fm = build_fragmap(&[c0, c1], true, &mut |_| true).unwrap();
     // Both commits share a cluster — the overlapping region groups them.
@@ -133,12 +91,9 @@ fn build_fragmap_rename_groups_old_and_new_in_same_cluster() {
 fn build_fragmap_single_commit_two_regions_deduped_to_one_column() {
     // One commit touching two non-overlapping regions of the same file.
     // Both SPG paths have the same active-node set {c1} → deduplicated to 1 column.
-    let mut c1 = make_commit_diff(
-        "c1",
-        vec![make_file_diff(Some("f.rs"), Some("f.rs"), 1, 0, 1, 5)],
-    );
+    let mut c1 = make_commit_diff("c1", vec![modified("f.rs", Hunk::from_header("-1,0 +1,5"))]);
     c1.files
-        .push(make_file_diff(Some("f.rs"), Some("f.rs"), 100, 0, 100, 5));
+        .push(modified("f.rs", Hunk::from_header("-100,0 +100,5")));
     let fm = build_fragmap(&[c1], true, &mut |_| true).unwrap();
     assert_eq!(fm.clusters.len(), 1);
     assert_ne!(fm.matrix[0][0], TouchKind::None);
@@ -149,12 +104,9 @@ fn build_fragmap_no_dedup_keeps_identical_activation_pattern_columns() {
     // Same scenario as the dedup test above, but with deduplicate=false.
     // Both clusters have the same activation pattern {c1}, but they must
     // NOT be merged — the full view should expose all raw columns.
-    let mut c1 = make_commit_diff(
-        "c1",
-        vec![make_file_diff(Some("f.rs"), Some("f.rs"), 1, 0, 1, 5)],
-    );
+    let mut c1 = make_commit_diff("c1", vec![modified("f.rs", Hunk::from_header("-1,0 +1,5"))]);
     c1.files
-        .push(make_file_diff(Some("f.rs"), Some("f.rs"), 100, 0, 100, 5));
+        .push(modified("f.rs", Hunk::from_header("-100,0 +100,5")));
     let fm = build_fragmap(&[c1], false, &mut |_| true).unwrap();
     assert_eq!(fm.clusters.len(), 2);
     assert_ne!(fm.matrix[0][0], TouchKind::None);
@@ -165,13 +117,10 @@ fn build_fragmap_no_dedup_keeps_identical_activation_pattern_columns() {
 fn build_fragmap_two_commits_separate_regions_not_deduped() {
     // c1 and c2 each touch a distinct region → different activation patterns → 2 columns.
     let commits = vec![
-        make_commit_diff(
-            "c1",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 1, 0, 1, 5)],
-        ),
+        make_commit_diff("c1", vec![modified("f.rs", Hunk::from_header("-1,0 +1,5"))]),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 100, 0, 100, 5)],
+            vec![modified("f.rs", Hunk::from_header("-100,0 +100,5"))],
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -185,15 +134,15 @@ fn build_fragmap_three_commits_sequential_on_same_region() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 10, 5, 10, 10)],
+            vec![modified("f.rs", Hunk::from_header("-10,5 +10,10"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 12, 3, 12, 3)],
+            vec![modified("f.rs", Hunk::from_header("-12,3 +12,3"))],
         ),
         make_commit_diff(
             "c3",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 11, 2, 11, 2)],
+            vec![modified("f.rs", Hunk::from_header("-11,2 +11,2"))],
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -210,11 +159,11 @@ fn build_fragmap_empty_span_does_not_panic() {
     let commits = vec![
         make_commit_diff(
             "c1",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 10, 1, 10, 1)],
+            vec![modified("f.rs", Hunk::from_header("-10,1 +10,1"))],
         ),
         make_commit_diff(
             "c2",
-            vec![make_file_diff(Some("f.rs"), Some("f.rs"), 20, 1, 20, 1)],
+            vec![modified("f.rs", Hunk::from_header("-20,1 +20,1"))],
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
@@ -242,32 +191,16 @@ fn build_fragmap_adjacent_insertions_cluster_despite_generation_gap() {
     // c0 (gen 0): create f.rs with 182 lines
     commits.push(make_commit_diff(
         "c0",
-        vec![FileDiff {
-            old_path: None,
-            new_path: Some("f.rs".into()),
-            status: crate::DeltaStatus::Added,
-            is_binary: false,
-            hunks: vec![Hunk {
-                old_start: 0,
-                old_lines: 0,
-                new_start: 1,
-                new_lines: 182,
-                lines: vec![],
-            }],
-        }],
+        vec![added("f.rs", Hunk::from_header("-0,0 +1,182"))],
     ));
 
     // c1..c7 (gen 1-7): only touch other files
     for i in 1..=7 {
         commits.push(make_commit_diff(
             &format!("c{i}"),
-            vec![make_file_diff(
-                Some("other.rs"),
-                Some("other.rs"),
-                i as u32,
-                1,
-                i as u32,
-                2,
+            vec![modified(
+                "other.rs",
+                Hunk::from_header(&format!("-{i},1 +{i},2")),
             )],
         ));
     }
@@ -275,32 +208,16 @@ fn build_fragmap_adjacent_insertions_cluster_despite_generation_gap() {
     // c8 (gen 8): insert 1 line in f.rs
     commits.push(make_commit_diff(
         "c8",
-        vec![FileDiff {
-            old_path: Some("f.rs".into()),
-            new_path: Some("f.rs".into()),
-            status: crate::DeltaStatus::Modified,
-            is_binary: false,
-            hunks: vec![Hunk {
-                old_start: 29,
-                old_lines: 0,
-                new_start: 31,
-                new_lines: 1,
-                lines: vec![],
-            }],
-        }],
+        vec![modified("f.rs", Hunk::from_header("-29,0 +31,1"))],
     ));
 
     // c9..c21 (gen 9-21): only touch other files
     for i in 9..=21 {
         commits.push(make_commit_diff(
             &format!("c{i}"),
-            vec![make_file_diff(
-                Some("other.rs"),
-                Some("other.rs"),
-                i as u32,
-                1,
-                i as u32,
-                2,
+            vec![modified(
+                "other.rs",
+                Hunk::from_header(&format!("-{i},1 +{i},2")),
             )],
         ));
     }
@@ -308,19 +225,7 @@ fn build_fragmap_adjacent_insertions_cluster_despite_generation_gap() {
     // c22 (gen 22): insert 1 line adjacent to c8's insertion
     commits.push(make_commit_diff(
         "c22",
-        vec![FileDiff {
-            old_path: Some("f.rs".into()),
-            new_path: Some("f.rs".into()),
-            status: crate::DeltaStatus::Modified,
-            is_binary: false,
-            hunks: vec![Hunk {
-                old_start: 31,
-                old_lines: 0,
-                new_start: 32,
-                new_lines: 1,
-                lines: vec![],
-            }],
-        }],
+        vec![modified("f.rs", Hunk::from_header("-31,0 +32,1"))],
     ));
 
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
