@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Regex search within the commit detail view: matching the content,
-// highlighting matches, and scrolling to them.
+//! Regex search within the commit detail view: matching the content,
+//! highlighting matches, and scrolling to them.
 
 use crossterm::event::Event;
 use ratatui::text::{Line, Span};
