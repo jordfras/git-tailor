@@ -29,14 +29,14 @@ mod update_check;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use git_tailor::repo::{Git2Repo, GitRepo, RepoWrite};
+use git_tailor::repo::{Git2Repo, RepoRead, RepoWrite};
 use git_tailor::{
-    CommitDiff, CommitInfo,
+    CommitDiff,
     app::{self, AppMode, AppState},
     views,
 };
 
-use crate::cli::Cli;
+use crate::cli::{Cli, RunMode};
 use crate::dispatch::{LoopAction, PendingAutofixupSelection, dispatch_action};
 #[cfg(unix)]
 use crate::external_tool::with_tui_suspended;
@@ -65,75 +65,52 @@ fn main() -> Result<()> {
         .complete();
 
     let cli = Cli::parse();
-
-    // Maintenance subcommands run instead of the TUI and must work outside a git
-    // repository, so handle them before opening the repo.
-    if let Some(cli::Commands::Completions { shell, install }) = &cli.command {
-        return completions::run(*shell, *install);
+    // Completions and the update check work outside a git repository; every
+    // other mode opens one.
+    match cli.run_mode() {
+        RunMode::Completions { shell, install } => completions::run(shell, install),
+        // Unlike the background check, reports why a check failed.
+        RunMode::CheckUpdate => update_check::run_once(),
+        RunMode::CleanJournal => run_clean_journal(&cli),
+        RunMode::ListRescued => run_list_rescued(&cli),
+        RunMode::DropRescued => run_drop_rescued(&cli),
+        RunMode::Static => run_static_output(&cli),
+        RunMode::Tui => run_tui(&cli),
     }
+}
 
-    // Also works outside a git repository, and unlike the background check it
-    // reports why a check failed.
-    if cli.check_update {
-        return update_check::run_once();
-    }
-
+/// The repository around the current directory, set up as the flags ask.
+fn open_repo(cli: &Cli) -> Result<Git2Repo> {
     if !cli.no_fsync {
         Git2Repo::enable_flushing_writes_to_disk()?;
     }
     let mut git_repo = Git2Repo::open(std::env::current_dir()?)?;
     git_repo.set_autostash(!cli.no_stash);
+    Ok(git_repo)
+}
 
-    // Maintenance path: wipe recovery state and exit without any TUI. Takes the
-    // session lock — discarding recovery state while another instance is
-    // relying on it is exactly what the lock is for.
-    if cli.clean_journal {
-        let _session = acquire_session_lock(&git_repo)?;
-        return run_clean_journal(&mut git_repo);
-    }
-
-    // No session lock: reading what was rescued changes nothing, and should not
-    // be refused because a TUI happens to be open — least of all when the user
-    // is trying to find out what a running git-tailor kept.
-    if cli.list_rescued {
-        return run_list_rescued(&git_repo);
-    }
-
-    if cli.drop_rescued {
-        let _session = acquire_session_lock(&git_repo)?;
-        return run_drop_rescued(&mut git_repo);
-    }
-
-    // Static output path: no TUI involved, load commits synchronously.
-    if cli.static_output {
-        let Some((commits, _reference_oid, _include_reference_oid)) =
-            load_initial_commits(&git_repo, &cli)?
-        else {
-            return Ok(());
-        };
-        return run_static_output(&git_repo, &commits, &cli);
-    }
-
-    // Everything past here can rewrite history, so it runs alone. Deliberately
-    // after the static-output path above: printing a fragmap changes nothing and
-    // should not be refused because a TUI happens to be open.
+/// The interactive TUI: load the branch's commits, then run until the user
+/// quits.
+fn run_tui(cli: &Cli) -> Result<()> {
+    let mut git_repo = open_repo(cli)?;
+    // The TUI can rewrite history, so it runs alone.
     let _session = acquire_session_lock(&git_repo)?;
 
-    // Checked here, while the terminal is still in its normal mode, so the
-    // message is readable — and after the maintenance paths above, so
-    // `--clean-journal` is always reachable.
+    // Checked while the terminal is still in its normal mode, so the message
+    // is readable. `--clean-journal` never comes here, so it can always clear
+    // what this refuses.
     if let Some(why) = journal_refusal(&mut git_repo)? {
         eprintln!("{why}");
         std::process::exit(1);
     }
 
-    // TUI path: resolve bounds first (fast), then start the TUI immediately.
+    // Bounds first, which is fast, so the TUI starts immediately.
     let Some(OidBounds {
         head_oid: from_oid,
         reference_oid,
         include_reference_oid,
         fallback_note,
-    }) = resolve_oid_bounds(&git_repo, &cli)?
+    }) = resolve_oid_bounds(&git_repo, cli)?
     else {
         return Ok(());
     };
@@ -295,8 +272,13 @@ fn main() -> Result<()> {
 }
 
 /// Wipe all git-tailor recovery state (`--clean-journal`) and report what was
-/// removed on stdout. No TUI is started.
-fn run_clean_journal(git_repo: &mut impl GitRepo) -> Result<()> {
+/// removed on stdout.
+///
+/// Takes the session lock: discarding recovery state while another instance
+/// is relying on it is exactly what the lock is for.
+fn run_clean_journal(cli: &Cli) -> Result<()> {
+    let mut git_repo = open_repo(cli)?;
+    let _session = acquire_session_lock(&git_repo)?;
     let summary = git_repo.clean_journal()?;
     let journal_note = if summary.journal_removed {
         " and the journal file"
@@ -329,8 +311,13 @@ fn run_clean_journal(git_repo: &mut impl GitRepo) -> Result<()> {
     Ok(())
 }
 
-/// Show every rescued working tree (`--list-rescued`) and return. Read-only.
-fn run_list_rescued(git_repo: &impl GitRepo) -> Result<()> {
+/// Show every rescued working tree (`--list-rescued`) and return.
+///
+/// No session lock: reading what was rescued changes nothing, and should not
+/// be refused because a TUI happens to be open — least of all when the user
+/// is trying to find out what a running git-tailor kept.
+fn run_list_rescued(cli: &Cli) -> Result<()> {
+    let git_repo = open_repo(cli)?;
     let rescued = git_repo.rescued_trees()?;
     if rescued.is_empty() {
         println!("No rescued working trees.");
@@ -374,7 +361,9 @@ fn print_rescued(rescued: &[git_tailor::repo::RescuedTree]) {
 ///
 /// No prompt — `--list-rescued` is the read-only way to look first. Listed
 /// before anything goes, so the tree oids stay in the user's scrollback.
-fn run_drop_rescued(git_repo: &mut impl GitRepo) -> Result<()> {
+fn run_drop_rescued(cli: &Cli) -> Result<()> {
+    let mut git_repo = open_repo(cli)?;
+    let _session = acquire_session_lock(&git_repo)?;
     let rescued = git_repo.rescued_trees()?;
     if rescued.is_empty() {
         println!("No rescued working trees.");
@@ -396,7 +385,16 @@ fn run_drop_rescued(git_repo: &mut impl GitRepo) -> Result<()> {
 }
 
 /// Render the fragmap to stdout in static (non-TUI) mode and return.
-fn run_static_output(git_repo: &impl GitRepo, commits: &[CommitInfo], cli: &Cli) -> Result<()> {
+///
+/// No session lock: printing a fragmap changes nothing, and should not be
+/// refused because a TUI happens to be open.
+fn run_static_output(cli: &Cli) -> Result<()> {
+    let git_repo = open_repo(cli)?;
+    let Some((commits, _reference_oid, _include_reference_oid)) =
+        load_initial_commits(&git_repo, cli)?
+    else {
+        return Ok(());
+    };
     let mut commit_diffs: Vec<CommitDiff> = commits
         .iter()
         .map(|c| {

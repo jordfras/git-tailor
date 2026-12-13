@@ -218,6 +218,26 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Which way this command line runs. clap refuses any two of these
+    /// together, so the order below decides nothing.
+    pub fn run_mode(&self) -> RunMode {
+        if let Some(Commands::Completions { shell, install }) = self.command {
+            RunMode::Completions { shell, install }
+        } else if self.check_update {
+            RunMode::CheckUpdate
+        } else if self.clean_journal {
+            RunMode::CleanJournal
+        } else if self.list_rescued {
+            RunMode::ListRescued
+        } else if self.drop_rescued {
+            RunMode::DropRescued
+        } else if self.static_output {
+            RunMode::Static
+        } else {
+            RunMode::Tui
+        }
+    }
+
     /// Resolve the runtime palette from `--palette`. A built-in name maps to its
     /// scheme; any other value is a path to a Windows Terminal scheme file,
     /// which is read and parsed here (either can fail, hence the `Result`).
@@ -264,6 +284,20 @@ fn parse_palette(value: &str) -> std::result::Result<PaletteArg, String> {
         "dark+" | "dark-plus" => PaletteArg::DarkPlus,
         path => PaletteArg::File(PathBuf::from(path)),
     })
+}
+
+/// The ways `gt` can run. Each is the whole run, so exactly one applies.
+pub enum RunMode {
+    Completions {
+        shell: CompletionShell,
+        install: bool,
+    },
+    CheckUpdate,
+    CleanJournal,
+    ListRescued,
+    DropRescued,
+    Static,
+    Tui,
 }
 
 /// Maintenance subcommands that run instead of the interactive TUI.
