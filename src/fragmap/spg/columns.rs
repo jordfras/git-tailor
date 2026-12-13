@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     use crate::fragmap::spg::build::build_file_spg;
     use crate::fragmap::spg::paths::spg_all_paths;
-    use crate::fragmap::tests::{XorShift, random_history};
+    use crate::fragmap::tests::random::{XorShift, random_history};
     use crate::fragmap::{FileLineages, collect_file_commits};
 
     /// A layered graph whose nodes share starts often enough that paths tie on
