@@ -344,6 +344,24 @@ mod tests {
     }
 
     #[test]
+    fn completions_parses_on_its_own() {
+        assert!(Cli::try_parse_from(["gt", "completions", "--shell", "bash"]).is_ok());
+    }
+
+    /// A subcommand runs instead of everything else, so an argument before it
+    /// would be dropped without a word.
+    #[test]
+    fn completions_refuses_arguments_before_it() {
+        for args in [
+            ["gt", "--clean-journal", "completions", "--shell", "bash"],
+            ["gt", "--static", "completions", "--shell", "bash"],
+            ["gt", "main", "completions", "--shell", "bash"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn search_case_defaults_to_smart_and_takes_the_other_two() {
         let cli = Cli::try_parse_from(["gt"]).expect("args parse");
         assert_eq!(cli.search_case, SearchCase::Smart);
