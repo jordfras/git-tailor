@@ -29,7 +29,7 @@ use crate::loader::{OidBounds, load_with_progress, reload, resolve_oid_bounds};
 use crate::recovery::{check_journal_recovery, journal_refusal};
 use crate::terminal_guard::{TerminalGuard, setup_terminal};
 use crate::update_check::UpdatePoller;
-use crate::{acquire_session_lock, open_repo};
+use crate::{open_repo, session_lock};
 
 /// A transient footer status is dismissed only by a real key press. Non-key
 /// events (resize, focus) still flow through `read_event` so the loop can
@@ -44,7 +44,7 @@ fn event_dismisses_status(event: &Event) -> bool {
 pub fn run(cli: &Cli) -> Result<()> {
     let mut git_repo = open_repo(cli)?;
     // The TUI can rewrite history, so it runs alone.
-    let _session = acquire_session_lock(&git_repo)?;
+    let _session = session_lock::acquire_or_exit(git_repo.git_dir())?;
 
     // Checked while the terminal is still in its normal mode, so the message
     // is readable. `--clean-journal` never comes here, so it can always clear
