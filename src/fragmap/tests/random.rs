@@ -43,7 +43,9 @@ fn random_hunks(rng: &mut XorShift, len: &mut u32) -> Vec<Hunk> {
         } else {
             rng.below(4)
         };
-        if (old_lines > 0 && at + old_lines - 1 > *len) || (old_lines == 0 && at > *len + 1) {
+        // The last old line the hunk reaches; a pure insertion's is the one
+        // it follows.
+        if at + old_lines - 1 > *len {
             break;
         }
         let new_at = (at as i64 + delta) as u32;
