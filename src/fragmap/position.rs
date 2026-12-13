@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Positions within what a fragmap is built from: which commit, which change
-//! of that commit's diff, which hunk of that change.
+//! Positions within a fragmap and what it is built from: which commit, which
+//! change of that commit's diff, which hunk of that change, which cluster.
 
 /// A commit's position in the commits a fragmap is built from, oldest first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -26,3 +26,7 @@ pub struct ChangePos(pub usize);
 /// A hunk's position in its change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HunkPos(pub usize);
+
+/// A cluster's position among a fragmap's clusters, its matrix columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ClusterPos(pub usize);

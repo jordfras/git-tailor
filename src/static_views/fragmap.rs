@@ -104,7 +104,7 @@ pub fn render(
     // Every cell would otherwise rescan its column and recompute the squash
     // target of the commit below it, which is cubic in the history.
     let squash_targets: Vec<Option<usize>> = (0..commit_diffs.len())
-        .map(|i| fmap.squash_target(i))
+        .map(|i| fmap.squash_target(fm::CommitPos(i)).map(|target| target.0))
         .collect();
     let mut touches: Vec<Vec<usize>> = vec![Vec::new(); n_clusters];
     for (commit_idx, row) in fmap.matrix.iter().enumerate() {

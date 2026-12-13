@@ -35,7 +35,7 @@ pub use assignment::{
 };
 pub use lineage::FileId;
 use lineage::FileLineages;
-pub use position::{ChangePos, CommitPos, HunkPos};
+pub use position::{ChangePos, ClusterPos, CommitPos, HunkPos};
 use spg::{build_file_clusters, build_file_columns, deduplicate_clusters};
 
 /// Collect each file's hunks per commit.
@@ -265,16 +265,19 @@ pub fn build_fragmap(
 
 impl FragMap {
     /// Whether `commit` touches `cluster`; neither existing counts as not.
-    fn touches(&self, commit: usize, cluster: usize) -> bool {
+    fn touches(&self, commit: CommitPos, cluster: ClusterPos) -> bool {
         self.matrix
-            .get(commit)
-            .and_then(|row| row.get(cluster))
+            .get(commit.0)
+            .and_then(|row| row.get(cluster.0))
             .is_some_and(|touch| *touch != TouchKind::None)
     }
 
     /// The nearest commit before `commit` that touches `cluster`.
-    fn earlier_touch(&self, commit: usize, cluster: usize) -> Option<usize> {
-        (0..commit).rev().find(|&i| self.touches(i, cluster))
+    fn earlier_touch(&self, commit: CommitPos, cluster: ClusterPos) -> Option<CommitPos> {
+        (0..commit.0)
+            .rev()
+            .map(CommitPos)
+            .find(|&i| self.touches(i, cluster))
     }
 
     /// Find the single commit this commit can be squashed into, if any.
@@ -282,9 +285,10 @@ impl FragMap {
     /// Returns `Some(target_idx)` when every cluster the commit touches is
     /// squashable (no conflicting commits in between) and all clusters
     /// point to the same single earlier commit. Returns `None` otherwise.
-    pub fn squash_target(&self, commit_idx: usize) -> Option<usize> {
+    pub fn squash_target(&self, commit_idx: CommitPos) -> Option<CommitPos> {
         let mut target = None;
-        for cluster_idx in (0..self.clusters.len()).filter(|&c| self.touches(commit_idx, c)) {
+        let touched = (0..self.clusters.len()).map(ClusterPos);
+        for cluster_idx in touched.filter(|&c| self.touches(commit_idx, c)) {
             let earlier = self.earlier_touch(commit_idx, cluster_idx)?;
             if self.cluster_relation(earlier, commit_idx, cluster_idx) != SquashRelation::Squashable
             {
@@ -299,13 +303,16 @@ impl FragMap {
     }
 
     /// Check if a commit is fully squashable into a single other commit.
-    pub fn is_fully_squashable(&self, commit_idx: usize) -> bool {
+    pub fn is_fully_squashable(&self, commit_idx: CommitPos) -> bool {
         self.squash_target(commit_idx).is_some()
     }
 
     /// Check whether two commits both touch at least one common cluster.
-    pub fn shares_cluster_with(&self, a: usize, b: usize) -> bool {
-        a != b && (0..self.clusters.len()).any(|c| self.touches(a, c) && self.touches(b, c))
+    pub fn shares_cluster_with(&self, a: CommitPos, b: CommitPos) -> bool {
+        a != b
+            && (0..self.clusters.len())
+                .map(ClusterPos)
+                .any(|c| self.touches(a, c) && self.touches(b, c))
     }
 
     /// Determine the relationship between two commits for a specific cluster.
@@ -315,9 +322,9 @@ impl FragMap {
     /// `Conflicting` if both touch it with other commits in between.
     pub fn cluster_relation(
         &self,
-        earlier_commit_idx: usize,
-        later_commit_idx: usize,
-        cluster_idx: usize,
+        earlier_commit_idx: CommitPos,
+        later_commit_idx: CommitPos,
+        cluster_idx: ClusterPos,
     ) -> SquashRelation {
         if earlier_commit_idx >= later_commit_idx {
             return SquashRelation::NoRelation;
@@ -327,8 +334,8 @@ impl FragMap {
         if !both_touch {
             return SquashRelation::NoRelation;
         }
-        let touched_between =
-            (earlier_commit_idx + 1..later_commit_idx).any(|i| self.touches(i, cluster_idx));
+        let touched_between = (earlier_commit_idx.0 + 1..later_commit_idx.0)
+            .any(|i| self.touches(CommitPos(i), cluster_idx));
         if touched_between {
             SquashRelation::Conflicting
         } else {
@@ -342,7 +349,11 @@ impl FragMap {
     /// Returns `None` if there is no earlier touch in the cluster.
     /// Returns `Some(true)` when the entire commit is fully squashable into
     /// that specific earlier commit, `Some(false)` otherwise.
-    pub fn connector_squashable(&self, commit_idx: usize, cluster_idx: usize) -> Option<bool> {
+    pub fn connector_squashable(
+        &self,
+        commit_idx: CommitPos,
+        cluster_idx: ClusterPos,
+    ) -> Option<bool> {
         let earlier = self.earlier_touch(commit_idx, cluster_idx)?;
         Some(self.squash_target(commit_idx) == Some(earlier))
     }

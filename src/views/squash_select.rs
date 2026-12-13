@@ -17,6 +17,7 @@
 
 use super::list_nav::{self, ListNav};
 use crate::app::{AppAction, AppMode, AppState, KeyCommand, SquashSource};
+use crate::fragmap::CommitPos;
 use crate::repo::WorktreeSource;
 use crate::{CommitInfo, VirtualOid};
 
@@ -93,7 +94,8 @@ fn select_squash_target(app: &mut AppState, source_index: usize) {
         return;
     };
     let target = fragmap
-        .squash_target(source_index)
+        .squash_target(CommitPos(source_index))
+        .map(|target| target.0)
         .filter(|&target| !app.list.rows()[target].commit.oid.is_synthetic());
     match target {
         Some(target) => app.list.selection_index = target,

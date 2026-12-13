@@ -17,7 +17,7 @@
 // These functions build the third column of the commit table — the
 // cluster-matrix visualization — plus its horizontal scrollbar.
 
-use crate::fragmap::{self, TouchKind};
+use crate::fragmap::{self, ClusterPos, CommitPos, TouchKind};
 use crate::views::palette::Colors;
 use crate::views::theme::{
     CommitRowRole, ConnectorRelation, ConnectorRole, FragmapTheme, SquareRelation, SquareRole,
@@ -49,7 +49,7 @@ fn fragmap_cell_content(
         return None;
     }
 
-    let rel = match fragmap.connector_squashable(commit_idx, cluster_idx) {
+    let rel = match fragmap.connector_squashable(CommitPos(commit_idx), ClusterPos(cluster_idx)) {
         None => SquareRelation::Origin,
         Some(true) => SquareRelation::Squashable,
         Some(false) => SquareRelation::Conflict,
@@ -80,21 +80,23 @@ fn fragmap_connector_content(
         .find(|&i| fragmap.matrix[i][cluster_idx] != TouchKind::None);
 
     match (has_above, below) {
-        (true, Some(below_idx)) => match fragmap.connector_squashable(below_idx, cluster_idx) {
-            Some(true) => Some((
-                theme
-                    .connector_symbol(role, ConnectorRelation::Squashable)
-                    .to_owned(),
-                theme.connector_style(role, ConnectorRelation::Squashable),
-            )),
-            Some(false) => Some((
-                theme
-                    .connector_symbol(role, ConnectorRelation::Conflict)
-                    .to_owned(),
-                theme.connector_style(role, ConnectorRelation::Conflict),
-            )),
-            None => None,
-        },
+        (true, Some(below_idx)) => {
+            match fragmap.connector_squashable(CommitPos(below_idx), ClusterPos(cluster_idx)) {
+                Some(true) => Some((
+                    theme
+                        .connector_symbol(role, ConnectorRelation::Squashable)
+                        .to_owned(),
+                    theme.connector_style(role, ConnectorRelation::Squashable),
+                )),
+                Some(false) => Some((
+                    theme
+                        .connector_symbol(role, ConnectorRelation::Conflict)
+                        .to_owned(),
+                    theme.connector_style(role, ConnectorRelation::Conflict),
+                )),
+                None => None,
+            }
+        }
         _ => None,
     }
 }
@@ -112,18 +114,15 @@ pub fn commit_text_style(
     commit_idx: usize,
     theme: &dyn FragmapTheme,
 ) -> Style {
-    let is_squash_partner = fragmap
-        .squash_target(selection_idx)
-        .is_some_and(|t| t == commit_idx)
-        || fragmap
-            .squash_target(commit_idx)
-            .is_some_and(|t| t == selection_idx);
+    let (selection, commit) = (CommitPos(selection_idx), CommitPos(commit_idx));
+    let is_squash_partner = fragmap.squash_target(selection) == Some(commit)
+        || fragmap.squash_target(commit) == Some(selection);
 
     let role = if is_squash_partner {
         CommitRowRole::SquashPartner
-    } else if fragmap.shares_cluster_with(selection_idx, commit_idx) {
+    } else if fragmap.shares_cluster_with(selection, commit) {
         CommitRowRole::Conflict
-    } else if fragmap.is_fully_squashable(commit_idx) {
+    } else if fragmap.is_fully_squashable(commit) {
         CommitRowRole::Squashable
     } else {
         CommitRowRole::Unrelated

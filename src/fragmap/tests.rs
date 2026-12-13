@@ -328,7 +328,7 @@ fn test_propagation_sequential_commits_same_file() {
     ];
 
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
-    assert!(!fm.shares_cluster_with(0, 1));
+    assert!(!fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn test_propagation_overlapping_hunks_are_related() {
     ];
 
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
-    assert!(fm.shares_cluster_with(0, 1));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
@@ -413,7 +413,7 @@ fn test_propagation_distant_changes_not_related() {
     ];
 
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
-    assert!(!fm.shares_cluster_with(0, 1));
+    assert!(!fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 // Helper functions for matrix generation tests
@@ -551,7 +551,7 @@ fn test_build_fragmap_overlapping_spans_merge() {
     assert_eq!(fragmap.commits.len(), 2);
 
     // Both commits should share at least one cluster
-    assert!(fragmap.shares_cluster_with(0, 1));
+    assert!(fragmap.shares_cluster_with(CommitPos(0), CommitPos(1)));
 
     // There should be a cluster containing both commits
     let shared = fragmap.clusters.iter().any(|c| {
@@ -704,9 +704,9 @@ fn test_no_snowball_effect_on_cluster_ranges() {
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
 
     // c1 and c2 share a cluster, c3 does not overlap with either
-    assert!(fragmap.shares_cluster_with(0, 1));
-    assert!(!fragmap.shares_cluster_with(0, 2));
-    assert!(!fragmap.shares_cluster_with(1, 2));
+    assert!(fragmap.shares_cluster_with(CommitPos(0), CommitPos(1)));
+    assert!(!fragmap.shares_cluster_with(CommitPos(0), CommitPos(2)));
+    assert!(!fragmap.shares_cluster_with(CommitPos(1), CommitPos(2)));
 }
 
 #[test]
@@ -745,11 +745,11 @@ fn test_different_functions_same_file_separate_clusters() {
     assert_eq!(fragmap.clusters.len(), 2);
 
     // Neither commit is squashable into the other
-    assert!(!fragmap.is_fully_squashable(0));
-    assert!(!fragmap.is_fully_squashable(1));
+    assert!(!fragmap.is_fully_squashable(CommitPos(0)));
+    assert!(!fragmap.is_fully_squashable(CommitPos(1)));
 
     // They don't share any cluster
-    assert!(!fragmap.shares_cluster_with(0, 1));
+    assert!(!fragmap.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
@@ -911,7 +911,7 @@ fn test_cluster_relation_no_relation_neither_touches() {
     // Two clusters, c1 only touches cluster 0
     assert_eq!(fragmap.clusters.len(), 2);
 
-    let relation = fragmap.cluster_relation(0, 1, 0);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(1), ClusterPos(0));
     assert_eq!(relation, SquashRelation::NoRelation);
 }
 
@@ -948,7 +948,7 @@ fn test_cluster_relation_no_relation_only_one_touches() {
     assert_eq!(fragmap.clusters.len(), 2);
 
     // c1 touches cluster 0, c2 doesn't
-    let relation = fragmap.cluster_relation(0, 1, 0);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(1), ClusterPos(0));
     assert_eq!(relation, SquashRelation::NoRelation);
 }
 
@@ -992,7 +992,7 @@ fn test_cluster_relation_squashable_no_collisions() {
         })
         .expect("should have a shared cluster");
 
-    let relation = fragmap.cluster_relation(0, 1, shared_idx);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(1), ClusterPos(shared_idx));
     assert_eq!(relation, SquashRelation::Squashable);
 }
 
@@ -1049,7 +1049,7 @@ fn test_cluster_relation_conflicting_with_collision() {
         .expect("should have a cluster with all three commits");
 
     // c1 and c3 have a collision (c2 in between)
-    let relation = fragmap.cluster_relation(0, 2, all_three_idx);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(2), ClusterPos(all_three_idx));
     assert_eq!(relation, SquashRelation::Conflicting);
 }
 
@@ -1069,11 +1069,11 @@ fn test_cluster_relation_invalid_indices() {
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
 
     // Out of range commit index
-    let relation = fragmap.cluster_relation(0, 10, 0);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(10), ClusterPos(0));
     assert_eq!(relation, SquashRelation::NoRelation);
 
     // Out of range cluster index
-    let relation = fragmap.cluster_relation(0, 1, 10);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(1), ClusterPos(10));
     assert_eq!(relation, SquashRelation::NoRelation);
 }
 
@@ -1093,11 +1093,11 @@ fn test_cluster_relation_earlier_not_less_than_later() {
     let fragmap = build_fragmap(&commits, true, &mut |_| true).unwrap();
 
     // Same index
-    let relation = fragmap.cluster_relation(1, 1, 0);
+    let relation = fragmap.cluster_relation(CommitPos(1), CommitPos(1), ClusterPos(0));
     assert_eq!(relation, SquashRelation::NoRelation);
 
     // Earlier > later
-    let relation = fragmap.cluster_relation(1, 0, 0);
+    let relation = fragmap.cluster_relation(CommitPos(1), CommitPos(0), ClusterPos(0));
     assert_eq!(relation, SquashRelation::NoRelation);
 }
 
@@ -1145,15 +1145,15 @@ fn test_cluster_relation_multiple_clusters() {
         .expect("should have a shared b.txt cluster");
 
     // c1 and c2 both touch a.txt cluster - squashable (no collision)
-    let relation = fragmap.cluster_relation(0, 1, a_cluster_idx);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(1), ClusterPos(a_cluster_idx));
     assert_eq!(relation, SquashRelation::Squashable);
 
     // c1 and c3 both touch b.txt cluster - squashable (no collision)
-    let relation = fragmap.cluster_relation(0, 2, b_cluster_idx);
+    let relation = fragmap.cluster_relation(CommitPos(0), CommitPos(2), ClusterPos(b_cluster_idx));
     assert_eq!(relation, SquashRelation::Squashable);
 
     // c2 and c3 don't share any cluster
-    assert!(!fragmap.shares_cluster_with(1, 2));
+    assert!(!fragmap.shares_cluster_with(CommitPos(1), CommitPos(2)));
 }
 
 #[test]
@@ -1220,7 +1220,8 @@ fn test_cluster_relation_squashable_with_gap() {
         .expect("should have a shared file.txt cluster");
 
     // c1 and c4 touch file.txt, c2 and c3 don't - squashable
-    let relation = fragmap.cluster_relation(0, 3, file_cluster_idx);
+    let relation =
+        fragmap.cluster_relation(CommitPos(0), CommitPos(3), ClusterPos(file_cluster_idx));
     assert_eq!(relation, SquashRelation::Squashable);
 }
 
@@ -1259,21 +1260,21 @@ fn make_fragmap(commit_ids: &[&str], n_clusters: usize, touches: &[(usize, usize
 fn squash_target_no_shared_clusters() {
     // c0 touches cluster 0, c1 touches cluster 1 — no earlier commit in c1's cluster
     let fm = make_fragmap(&["c0", "c1"], 2, &[(0, 0), (1, 1)]);
-    assert_eq!(fm.squash_target(1), None);
+    assert_eq!(fm.squash_target(CommitPos(1)), None);
 }
 
 #[test]
 fn squash_target_adjacent() {
     // c0 and c1 both touch cluster 0 — c1's target is c0
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0), (1, 0)]);
-    assert_eq!(fm.squash_target(1), Some(0));
+    assert_eq!(fm.squash_target(CommitPos(1)), Some(CommitPos(0)));
 }
 
 #[test]
 fn squash_target_with_gap() {
     // c0 and c2 touch cluster 0, c1 does not — c2's target is c0
     let fm = make_fragmap(&["c0", "c1", "c2"], 1, &[(0, 0), (2, 0)]);
-    assert_eq!(fm.squash_target(2), Some(0));
+    assert_eq!(fm.squash_target(CommitPos(2)), Some(CommitPos(0)));
 }
 
 #[test]
@@ -1281,14 +1282,14 @@ fn squash_target_chain_squashable_into_predecessor() {
     // c0, c1, c2 all touch cluster 0 — c2's nearest earlier is c1, so it
     // squashes into c1 (not blocked by c1 being "in between" c0 and c2).
     let fm = make_fragmap(&["c0", "c1", "c2"], 1, &[(0, 0), (1, 0), (2, 0)]);
-    assert_eq!(fm.squash_target(2), Some(1));
+    assert_eq!(fm.squash_target(CommitPos(2)), Some(CommitPos(1)));
 }
 
 #[test]
 fn squash_target_multiple_clusters_same_target() {
     // c0 and c1 share clusters 0 and 1 — target is c0
     let fm = make_fragmap(&["c0", "c1"], 2, &[(0, 0), (0, 1), (1, 0), (1, 1)]);
-    assert_eq!(fm.squash_target(1), Some(0));
+    assert_eq!(fm.squash_target(CommitPos(1)), Some(CommitPos(0)));
 }
 
 #[test]
@@ -1297,21 +1298,21 @@ fn squash_target_multiple_clusters_different_targets() {
     // cluster 1: c1 and c2 → target c1
     // c2 has divergent targets → None
     let fm = make_fragmap(&["c0", "c1", "c2"], 2, &[(0, 0), (1, 1), (2, 0), (2, 1)]);
-    assert_eq!(fm.squash_target(2), None);
+    assert_eq!(fm.squash_target(CommitPos(2)), None);
 }
 
 #[test]
 fn squash_target_earliest_commit_returns_none() {
     // c0 is the earliest — nothing earlier to squash into
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0), (1, 0)]);
-    assert_eq!(fm.squash_target(0), None);
+    assert_eq!(fm.squash_target(CommitPos(0)), None);
 }
 
 #[test]
 fn squash_target_no_clusters_touched() {
     // c1 doesn't touch any cluster
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0)]);
-    assert_eq!(fm.squash_target(1), None);
+    assert_eq!(fm.squash_target(CommitPos(1)), None);
 }
 
 // is_fully_squashable tests
@@ -1320,21 +1321,21 @@ fn squash_target_no_clusters_touched() {
 fn is_fully_squashable_single_cluster_adjacent() {
     // c0 and c1 touch cluster 0, c1 is squashable into c0
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0), (1, 0)]);
-    assert!(fm.is_fully_squashable(1));
+    assert!(fm.is_fully_squashable(CommitPos(1)));
 }
 
 #[test]
 fn is_fully_squashable_first_commit_not_squashable() {
     // c0 is the earliest — nothing to squash into
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0), (1, 0)]);
-    assert!(!fm.is_fully_squashable(0));
+    assert!(!fm.is_fully_squashable(CommitPos(0)));
 }
 
 #[test]
 fn is_fully_squashable_multiple_clusters_same_target() {
     // c0 and c1 both touch clusters 0 and 1 — all squashable into c0
     let fm = make_fragmap(&["c0", "c1"], 2, &[(0, 0), (0, 1), (1, 0), (1, 1)]);
-    assert!(fm.is_fully_squashable(1));
+    assert!(fm.is_fully_squashable(CommitPos(1)));
 }
 
 #[test]
@@ -1343,21 +1344,21 @@ fn is_fully_squashable_multiple_clusters_different_targets() {
     // cluster 1: c1 and c2 — target c1
     // c2 has different targets, not fully squashable
     let fm = make_fragmap(&["c0", "c1", "c2"], 2, &[(0, 0), (1, 1), (2, 0), (2, 1)]);
-    assert!(!fm.is_fully_squashable(2));
+    assert!(!fm.is_fully_squashable(CommitPos(2)));
 }
 
 #[test]
 fn is_fully_squashable_chain_middle_is_squashable() {
     // c0, c1, c2 all touch cluster 0 — c2 squashes into c1 (nearest), so IS squashable
     let fm = make_fragmap(&["c0", "c1", "c2"], 1, &[(0, 0), (1, 0), (2, 0)]);
-    assert!(fm.is_fully_squashable(2));
+    assert!(fm.is_fully_squashable(CommitPos(2)));
 }
 
 #[test]
 fn is_fully_squashable_no_clusters_touched() {
     // c1 doesn't touch any cluster
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0)]);
-    assert!(!fm.is_fully_squashable(1));
+    assert!(!fm.is_fully_squashable(CommitPos(1)));
 }
 
 // shares_cluster_with tests
@@ -1365,38 +1366,41 @@ fn is_fully_squashable_no_clusters_touched() {
 #[test]
 fn shares_cluster_with_no_shared_cluster() {
     let fm = make_fragmap(&["c0", "c1"], 2, &[(0, 0), (1, 1)]);
-    assert!(!fm.shares_cluster_with(0, 1));
+    assert!(!fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
 fn shares_cluster_with_adjacent_pair() {
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0), (1, 0)]);
-    assert!(fm.shares_cluster_with(0, 1));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
 fn shares_cluster_with_blocked_by_middle_commit() {
     let fm = make_fragmap(&["c0", "c1", "c2"], 1, &[(0, 0), (1, 0), (2, 0)]);
-    assert!(fm.shares_cluster_with(0, 2));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(2)));
 }
 
 #[test]
 fn shares_cluster_with_is_symmetric() {
     let fm = make_fragmap(&["c0", "c1"], 1, &[(0, 0), (1, 0)]);
-    assert_eq!(fm.shares_cluster_with(0, 1), fm.shares_cluster_with(1, 0));
+    assert_eq!(
+        fm.shares_cluster_with(CommitPos(0), CommitPos(1)),
+        fm.shares_cluster_with(CommitPos(1), CommitPos(0))
+    );
 }
 
 #[test]
 fn shares_cluster_with_same_commit() {
     let fm = make_fragmap(&["c0"], 1, &[(0, 0)]);
-    assert!(!fm.shares_cluster_with(0, 0));
+    assert!(!fm.shares_cluster_with(CommitPos(0), CommitPos(0)));
 }
 
 #[test]
 fn shares_cluster_with_one_shared_is_enough() {
     // cluster 0: only c0. cluster 1: c0 and c1
     let fm = make_fragmap(&["c0", "c1"], 2, &[(0, 0), (0, 1), (1, 1)]);
-    assert!(fm.shares_cluster_with(0, 1));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 // build_fragmap SPG edge cases
@@ -1417,7 +1421,7 @@ fn build_fragmap_pure_insertion_clusters_with_later_modifier() {
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
-    assert!(fm.shares_cluster_with(0, 1));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
@@ -1448,7 +1452,7 @@ fn build_fragmap_far_deletion_does_not_cluster_with_unrelated_modify() {
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
-    assert!(!fm.shares_cluster_with(0, 1));
+    assert!(!fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
 }
 
 #[test]
@@ -1581,9 +1585,9 @@ fn build_fragmap_three_commits_sequential_on_same_region() {
         ),
     ];
     let fm = build_fragmap(&commits, true, &mut |_| true).unwrap();
-    assert!(fm.shares_cluster_with(0, 1));
-    assert!(fm.shares_cluster_with(0, 2));
-    assert!(fm.shares_cluster_with(1, 2));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(1)));
+    assert!(fm.shares_cluster_with(CommitPos(0), CommitPos(2)));
+    assert!(fm.shares_cluster_with(CommitPos(1), CommitPos(2)));
 }
 
 #[test]
@@ -1712,15 +1716,15 @@ fn build_fragmap_adjacent_insertions_cluster_despite_generation_gap() {
     // c0 (index 0), c8 (index 8), and c22 (index 22) insert at adjacent
     // positions in f.rs — they must all share a cluster.
     assert!(
-        fm.shares_cluster_with(0, 8),
+        fm.shares_cluster_with(CommitPos(0), CommitPos(8)),
         "c0 and c8 should share a cluster"
     );
     assert!(
-        fm.shares_cluster_with(8, 22),
+        fm.shares_cluster_with(CommitPos(8), CommitPos(22)),
         "c8 and c22 should share a cluster (adjacent insertions despite generation gap)"
     );
     assert!(
-        fm.shares_cluster_with(0, 22),
+        fm.shares_cluster_with(CommitPos(0), CommitPos(22)),
         "c0 and c22 should share a cluster"
     );
 }
@@ -1933,8 +1937,16 @@ fn build_fragmap_keeps_a_file_added_at_a_renamed_path_apart_from_the_rename() {
 
     let fm = build_fragmap(&[rename, add, edit], true, &mut |_| true).unwrap();
 
-    assert!(fm.shares_cluster_with(1, 2), "{:?}", fm.clusters);
-    assert!(!fm.shares_cluster_with(0, 2), "{:?}", fm.clusters);
+    assert!(
+        fm.shares_cluster_with(CommitPos(1), CommitPos(2)),
+        "{:?}",
+        fm.clusters
+    );
+    assert!(
+        !fm.shares_cluster_with(CommitPos(0), CommitPos(2)),
+        "{:?}",
+        fm.clusters
+    );
 }
 
 /// A change as libgit2 reports it: both paths set, whatever the status.
