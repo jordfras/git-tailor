@@ -42,6 +42,73 @@ mod squash_from_row;
 mod staging;
 mod undo;
 
+/// A test oid: `c` forty times.
+fn oid_repeating(c: char) -> Oid {
+    Oid::from(c.to_string().repeat(40))
+}
+
+/// The app with a list loaded from `refs/heads/main` at the mock's HEAD.
+fn app_on_branch() -> AppState {
+    let mut app = AppState::default();
+    app.list.tip = oid_repeating('a');
+    app.list.branch = "refs/heads/main".to_string();
+    app
+}
+
+fn assert_success_status(app: &AppState, expected: &str) {
+    assert!(!app.status.is_error(), "{:?}", app.status.message);
+    assert_eq!(app.status.message.as_deref(), Some(expected));
+}
+
+/// The status message, which has to be an error.
+fn assert_error_get_message(app: &AppState) -> String {
+    assert!(app.status.is_error(), "{:?}", app.status.message);
+    app.status.message.clone().unwrap_or_default()
+}
+
+/// `message` has to say the auto-stash did not come back, and where the
+/// user's work is.
+fn assert_names_the_stash(message: &str) {
+    assert!(message.contains("could not be restored"), "{message}");
+    assert!(message.contains("git stash list"), "{message}");
+}
+
+/// A commit with nothing but its oid.
+fn commit_info(oid: VirtualOid) -> CommitInfo {
+    CommitInfo {
+        oid,
+        summary: String::new(),
+        summary_key: Default::default(),
+        author: None,
+        date: None,
+        parent_oids: vec![],
+        message: String::new(),
+        author_email: None,
+        author_date: None,
+        committer: None,
+        committer_email: None,
+        commit_date: None,
+    }
+}
+
+/// Commit `aaaa…` changing `files`.
+fn commit_diff(files: Vec<FileDiff>) -> CommitDiff {
+    CommitDiff {
+        commit: commit_info(VirtualOid::Real(oid_repeating('a'))),
+        files,
+    }
+}
+
+fn modified(path: &str, hunks: Vec<Hunk>) -> FileDiff {
+    FileDiff {
+        old_path: Some(path.into()),
+        new_path: Some(path.into()),
+        status: DeltaStatus::Modified,
+        is_binary: false,
+        hunks,
+    }
+}
+
 /// A progress screen that shows nothing and never asks to stop.
 struct NoProgress;
 
@@ -59,7 +126,7 @@ impl ShowProgress for NoProgress {
 
 fn commit_source() -> SquashSource {
     SquashSource::Commit {
-        oid: Oid::from("b".repeat(40)),
+        oid: oid_repeating('b'),
     }
 }
 
@@ -68,7 +135,7 @@ fn worktree_source() -> SquashSource {
 }
 
 fn target() -> Oid {
-    Oid::from("c".repeat(40))
+    oid_repeating('c')
 }
 
 /// A single-line hunk, for `handle_prepare_split_out_hunks` fixtures.
@@ -95,36 +162,8 @@ fn one_line_hunk(old_start: u32) -> Hunk {
 /// commit_diff fixture `handle_prepare_split_out_hunks` flattens into
 /// `HunkPickerEntry` rows.
 fn three_hunk_commit_diff() -> CommitDiff {
-    CommitDiff {
-        commit: CommitInfo {
-            oid: VirtualOid::Real(Oid::from("a".repeat(40))),
-            summary: String::new(),
-            summary_key: Default::default(),
-            author: None,
-            date: None,
-            parent_oids: vec![],
-            message: String::new(),
-            author_email: None,
-            author_date: None,
-            committer: None,
-            committer_email: None,
-            commit_date: None,
-        },
-        files: vec![
-            FileDiff {
-                old_path: Some("a.txt".into()),
-                new_path: Some("a.txt".into()),
-                status: DeltaStatus::Modified,
-                is_binary: false,
-                hunks: vec![one_line_hunk(1), one_line_hunk(10)],
-            },
-            FileDiff {
-                old_path: Some("b.txt".into()),
-                new_path: Some("b.txt".into()),
-                status: DeltaStatus::Modified,
-                is_binary: false,
-                hunks: vec![one_line_hunk(1)],
-            },
-        ],
-    }
+    commit_diff(vec![
+        modified("a.txt", vec![one_line_hunk(1), one_line_hunk(10)]),
+        modified("b.txt", vec![one_line_hunk(1)]),
+    ])
 }

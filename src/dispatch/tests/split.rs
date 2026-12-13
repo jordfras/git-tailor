@@ -23,18 +23,31 @@ fn prepare_split_count_error_sets_error_message() {
         count_ok: false,
         ..MockRepo::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let result = handle_prepare_split(
         &mut repo,
         &mut app,
         SplitStrategy::PerFile,
-        Oid::from("a".repeat(40)),
+        oid_repeating('a'),
         &mut NoProgress,
     );
     assert!(matches!(result, Ok(LoopAction::Proceed)));
     assert!(app.status.is_error());
+}
+
+fn repo_with_diff(diff: CommitDiff) -> MockRepo {
+    MockRepo {
+        commit_diff: Some(diff),
+        ..MockRepo::default()
+    }
+}
+
+/// The picker refused to open: an error, and the list is still showing. The
+/// error message, for what it has to say.
+fn assert_refused_get_message(app: &AppState) -> String {
+    let message = assert_error_get_message(app);
+    assert_eq!(app.mode, AppMode::CommitList);
+    message
 }
 
 /// A progress screen that asks to stop at the first report, as Esc does.
@@ -59,22 +72,19 @@ fn prepare_split_per_hunk_group_canceled_leaves_the_list() {
         count_per_hunk_group: SPLIT_CONFIRM_THRESHOLD + 1,
         ..MockRepo::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
 
     handle_prepare_split(
         &mut repo,
         &mut app,
         SplitStrategy::PerHunkGroup,
-        Oid::from("a".repeat(40)),
+        oid_repeating('a'),
         &mut Cancel,
     )
     .unwrap();
 
     assert_eq!(app.mode, AppMode::CommitList);
-    assert!(!app.status.is_error());
-    assert_eq!(app.status.message.as_deref(), Some("Split canceled"));
+    assert_success_status(&app, "Split canceled");
 }
 
 #[test]
@@ -83,14 +93,12 @@ fn prepare_split_above_threshold_enters_confirm_mode() {
         count_per_file: SPLIT_CONFIRM_THRESHOLD + 1,
         ..MockRepo::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let _ = handle_prepare_split(
         &mut repo,
         &mut app,
         SplitStrategy::PerFile,
-        Oid::from("a".repeat(40)),
+        oid_repeating('a'),
         &mut NoProgress,
     );
     assert!(matches!(app.mode, AppMode::SplitConfirm(_)));
@@ -101,13 +109,10 @@ fn prepare_split_above_threshold_enters_confirm_mode() {
 /// exact pair the backend expects back when the split is confirmed.
 #[test]
 fn prepare_split_out_hunks_flattens_diff_into_picker_entries() {
-    let mut repo = MockRepo {
-        commit_diff: Some(three_hunk_commit_diff()),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(three_hunk_commit_diff());
     let mut app = AppState::default();
 
-    let result = handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3);
+    let result = handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3);
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
     match &app.mode {
@@ -134,13 +139,10 @@ fn prepare_split_out_hunks_names_a_rename_by_both_paths() {
     let mut diff = three_hunk_commit_diff();
     diff.files[1].old_path = Some("old.txt".into());
     diff.files[1].status = DeltaStatus::Renamed;
-    let mut repo = MockRepo {
-        commit_diff: Some(diff),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(diff);
     let mut app = AppState::default();
 
-    handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3).unwrap();
+    handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3).unwrap();
 
     let AppMode::SplitHunksSelect { hunks, .. } = &app.mode else {
         panic!("expected SplitHunksSelect mode, got {:?}", app.mode);
@@ -155,17 +157,13 @@ fn prepare_split_out_hunks_refuses_fewer_than_two_hunks() {
     let mut diff = three_hunk_commit_diff();
     diff.files.truncate(1);
     diff.files[0].hunks.truncate(1);
-    let mut repo = MockRepo {
-        commit_diff: Some(diff),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(diff);
     let mut app = AppState::default();
 
-    let result = handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3);
+    let result = handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3);
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
-    assert!(app.status.is_error());
-    assert_eq!(app.mode, AppMode::CommitList);
+    assert_refused_get_message(&app);
 }
 
 /// A binary file has no hunk to pick but stays in the original commit, so a
@@ -176,13 +174,10 @@ fn prepare_split_out_hunks_opens_for_one_hunk_beside_a_hunkless_change() {
     diff.files[0].hunks.truncate(1);
     diff.files[1].is_binary = true;
     diff.files[1].hunks.clear();
-    let mut repo = MockRepo {
-        commit_diff: Some(diff),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(diff);
     let mut app = AppState::default();
 
-    handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3).unwrap();
+    handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3).unwrap();
 
     match &app.mode {
         AppMode::SplitHunksSelect { hunks, .. } => assert_eq!(hunks.len(), 1),
@@ -198,23 +193,18 @@ fn prepare_split_out_hunks_refuses_a_commit_with_no_hunks() {
         file.is_binary = true;
         file.hunks.clear();
     }
-    let mut repo = MockRepo {
-        commit_diff: Some(diff),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(diff);
     let mut app = AppState::default();
 
-    handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3).unwrap();
+    handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3).unwrap();
 
-    assert!(app.status.is_error());
-    assert_eq!(app.mode, AppMode::CommitList);
+    assert_refused_get_message(&app);
 }
 
 /// A commit that only replaces directory `a/` with file `a`: two files and two
 /// hunks, but one swap that moves as a whole.
 fn directory_becoming_a_file_diff() -> CommitDiff {
-    let mut diff = three_hunk_commit_diff();
-    diff.files = vec![
+    commit_diff(vec![
         FileDiff {
             old_path: None,
             new_path: Some("a".into()),
@@ -229,25 +219,19 @@ fn directory_becoming_a_file_diff() -> CommitDiff {
             is_binary: false,
             hunks: vec![one_line_hunk(1)],
         },
-    ];
-    diff
+    ])
 }
 
 /// Picking either hunk of a swap takes both, which would leave nothing behind.
 #[test]
 fn prepare_split_out_hunks_refuses_a_commit_that_only_replaces_a_directory_with_a_file() {
-    let mut repo = MockRepo {
-        commit_diff: Some(directory_becoming_a_file_diff()),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(directory_becoming_a_file_diff());
     let mut app = AppState::default();
 
-    handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3).unwrap();
+    handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3).unwrap();
 
-    assert!(app.status.is_error());
-    let message = app.status.message.as_deref().unwrap_or_default();
+    let message = assert_refused_get_message(&app);
     assert!(message.contains("move as one"), "{message}");
-    assert_eq!(app.mode, AppMode::CommitList);
 }
 
 /// A `commit_diff` failure surfaces as an error message rather than entering
@@ -257,56 +241,27 @@ fn prepare_split_out_hunks_error_sets_error_message() {
     let mut repo = MockRepo::default(); // commit_diff left unconfigured -> Err
     let mut app = AppState::default();
 
-    let result = handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("a".repeat(40)), 3);
+    let result = handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('a'), 3);
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
-    assert!(app.status.is_error());
-    assert_eq!(app.mode, AppMode::CommitList);
+    assert_refused_get_message(&app);
 }
 
 /// Three files: a.txt and b.txt modified, c.txt deleted (no `new_path`) — the
 /// deleted-file case that exercises `FileDiff`'s "fall back to old_path"
 /// identity resolution used both here and in `split_files_select`.
 fn three_file_commit_diff() -> CommitDiff {
-    CommitDiff {
-        commit: CommitInfo {
-            oid: VirtualOid::Real(Oid::from("a".repeat(40))),
-            summary: String::new(),
-            summary_key: Default::default(),
-            author: None,
-            date: None,
-            parent_oids: vec![],
-            message: String::new(),
-            author_email: None,
-            author_date: None,
-            committer: None,
-            committer_email: None,
-            commit_date: None,
+    commit_diff(vec![
+        modified("a.txt", vec![one_line_hunk(1)]),
+        modified("b.txt", vec![one_line_hunk(1)]),
+        FileDiff {
+            old_path: Some("c.txt".into()),
+            new_path: None,
+            status: DeltaStatus::Deleted,
+            is_binary: false,
+            hunks: vec![one_line_hunk(1)],
         },
-        files: vec![
-            FileDiff {
-                old_path: Some("a.txt".into()),
-                new_path: Some("a.txt".into()),
-                status: DeltaStatus::Modified,
-                is_binary: false,
-                hunks: vec![one_line_hunk(1)],
-            },
-            FileDiff {
-                old_path: Some("b.txt".into()),
-                new_path: Some("b.txt".into()),
-                status: DeltaStatus::Modified,
-                is_binary: false,
-                hunks: vec![one_line_hunk(1)],
-            },
-            FileDiff {
-                old_path: Some("c.txt".into()),
-                new_path: None,
-                status: DeltaStatus::Deleted,
-                is_binary: false,
-                hunks: vec![one_line_hunk(1)],
-            },
-        ],
-    }
+    ])
 }
 
 /// The commit's diff is loaded as-is into the picker's file list, in diff
@@ -314,13 +269,10 @@ fn three_file_commit_diff() -> CommitDiff {
 /// `old_path` since it has no `new_path`.
 #[test]
 fn prepare_split_out_files_loads_diff_into_picker_files() {
-    let mut repo = MockRepo {
-        commit_diff: Some(three_file_commit_diff()),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(three_file_commit_diff());
     let mut app = AppState::default();
 
-    let result = handle_prepare_split_out_files(&mut repo, &mut app, Oid::from("a".repeat(40)));
+    let result = handle_prepare_split_out_files(&mut repo, &mut app, oid_repeating('a'));
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
     match &app.mode {
@@ -348,34 +300,25 @@ fn prepare_split_out_files_loads_diff_into_picker_files() {
 fn prepare_split_out_files_refuses_fewer_than_two_files() {
     let mut diff = three_file_commit_diff();
     diff.files.truncate(1);
-    let mut repo = MockRepo {
-        commit_diff: Some(diff),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(diff);
     let mut app = AppState::default();
 
-    let result = handle_prepare_split_out_files(&mut repo, &mut app, Oid::from("a".repeat(40)));
+    let result = handle_prepare_split_out_files(&mut repo, &mut app, oid_repeating('a'));
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
-    assert!(app.status.is_error());
-    assert_eq!(app.mode, AppMode::CommitList);
+    assert_refused_get_message(&app);
 }
 
 /// Picking either file of a swap takes both, which would leave nothing behind.
 #[test]
 fn prepare_split_out_files_refuses_a_commit_that_only_replaces_a_directory_with_a_file() {
-    let mut repo = MockRepo {
-        commit_diff: Some(directory_becoming_a_file_diff()),
-        ..MockRepo::default()
-    };
+    let mut repo = repo_with_diff(directory_becoming_a_file_diff());
     let mut app = AppState::default();
 
-    handle_prepare_split_out_files(&mut repo, &mut app, Oid::from("a".repeat(40))).unwrap();
+    handle_prepare_split_out_files(&mut repo, &mut app, oid_repeating('a')).unwrap();
 
-    assert!(app.status.is_error());
-    let message = app.status.message.as_deref().unwrap_or_default();
+    let message = assert_refused_get_message(&app);
     assert!(message.contains("move as one"), "{message}");
-    assert_eq!(app.mode, AppMode::CommitList);
 }
 
 /// A `commit_diff` failure surfaces as an error message rather than entering
@@ -385,9 +328,8 @@ fn prepare_split_out_files_error_sets_error_message() {
     let mut repo = MockRepo::default(); // commit_diff left unconfigured -> Err
     let mut app = AppState::default();
 
-    let result = handle_prepare_split_out_files(&mut repo, &mut app, Oid::from("a".repeat(40)));
+    let result = handle_prepare_split_out_files(&mut repo, &mut app, oid_repeating('a'));
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
-    assert!(app.status.is_error());
-    assert_eq!(app.mode, AppMode::CommitList);
+    assert_refused_get_message(&app);
 }

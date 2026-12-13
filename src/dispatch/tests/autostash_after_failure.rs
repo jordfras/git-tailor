@@ -28,24 +28,11 @@ fn execute_drop_error_reports_a_failed_autostash_restore() {
         ..MockRepo::default()
     };
     let mut app = AppState::default();
-    let _ = handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
-    );
+    let _ = handle_execute_drop(&mut repo, &mut app, oid_repeating('a'), oid_repeating('b'));
 
-    let message = app.status.message.as_deref().unwrap_or("").to_string();
-    assert!(app.status.is_error());
+    let message = assert_error_get_message(&app);
     assert!(message.contains("Drop failed"), "{message}");
-    assert!(
-        message.contains("could not be restored"),
-        "the restore failure must be reported too: {message}"
-    );
-    assert!(
-        message.contains("git stash list"),
-        "and the user must be told where their work is: {message}"
-    );
+    assert_names_the_stash(&message);
 }
 
 /// The same holds for a failed split: the user has to hear that their tracked
@@ -58,7 +45,7 @@ fn execute_split_error_reports_a_failed_autostash_restore() {
         ..MockRepo::default()
     };
     let mut app = AppState::default();
-    let oid = Oid::from("a".repeat(40));
+    let oid = oid_repeating('a');
     let _ = execute_split(
         &mut repo,
         &mut app,
@@ -68,17 +55,9 @@ fn execute_split_error_reports_a_failed_autostash_restore() {
         &mut NoProgress,
     );
 
-    let message = app.status.message.as_deref().unwrap_or("").to_string();
-    assert!(app.status.is_error());
+    let message = assert_error_get_message(&app);
     assert!(message.contains("Split failed"), "{message}");
-    assert!(
-        message.contains("could not be restored"),
-        "the restore failure must be reported too: {message}"
-    );
-    assert!(
-        message.contains("git stash list"),
-        "and the user must be told where their work is: {message}"
-    );
+    assert_names_the_stash(&message);
 }
 
 /// When the restore clashes instead of failing, the markers are on disk and the
@@ -92,12 +71,7 @@ fn execute_drop_error_opens_the_stash_dialog_when_the_restore_clashes() {
         ..MockRepo::default()
     };
     let mut app = AppState::default();
-    let _ = handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
-    );
+    let _ = handle_execute_drop(&mut repo, &mut app, oid_repeating('a'), oid_repeating('b'));
 
     match &app.mode {
         AppMode::StashConflict(state) => assert_eq!(state.operation_label, "Drop"),

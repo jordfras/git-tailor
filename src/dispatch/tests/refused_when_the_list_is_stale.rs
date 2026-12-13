@@ -24,7 +24,7 @@ use crate::mock_repo::LiftOutcome;
 /// A list loaded from `bbbb…`, while the mock's HEAD is `aaaa…`.
 fn stale() -> AppState {
     let mut app = AppState::default();
-    app.list.tip = Oid::from("b".repeat(40));
+    app.list.tip = oid_repeating('b');
     app
 }
 
@@ -39,7 +39,7 @@ fn assert_refused_early(repo: &MockRepo, app: &AppState) {
 fn a_move() {
     let mut repo = MockRepo::default();
     let mut app = stale();
-    handle_execute_move(&mut repo, &mut app, Oid::from("c".repeat(40)), None).unwrap();
+    handle_execute_move(&mut repo, &mut app, oid_repeating('c'), None).unwrap();
     assert_refused_early(&repo, &app);
 }
 
@@ -51,10 +51,8 @@ fn after_switching_to_another_branch_on_the_same_commit() {
         branch: "refs/heads/experiment".to_string(),
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
-    handle_execute_move(&mut repo, &mut app, Oid::from("c".repeat(40)), None).unwrap();
+    let mut app = app_on_branch();
+    handle_execute_move(&mut repo, &mut app, oid_repeating('c'), None).unwrap();
     assert_refused_early(&repo, &app);
 }
 
@@ -67,7 +65,7 @@ fn when_head_cannot_be_read() {
         ..Default::default()
     };
     let mut app = AppState::default();
-    handle_execute_move(&mut repo, &mut app, Oid::from("c".repeat(40)), None).unwrap();
+    handle_execute_move(&mut repo, &mut app, oid_repeating('c'), None).unwrap();
     assert_eq!(repo.handed_tip, None, "the repository must not be asked");
     assert!(app.status.is_error());
 }
@@ -83,7 +81,7 @@ fn a_split() {
         &mut repo,
         &mut app,
         SplitStrategy::PerFile,
-        Oid::from("c".repeat(40)),
+        oid_repeating('c'),
         &mut NoProgress,
     )
     .unwrap();
@@ -98,7 +96,7 @@ fn a_split() {
 fn splitting_out_files() {
     let mut repo = MockRepo::default();
     let mut app = stale();
-    handle_execute_split_out_files(&mut repo, &mut app, Oid::from("c".repeat(40)), vec![]).unwrap();
+    handle_execute_split_out_files(&mut repo, &mut app, oid_repeating('c'), vec![]).unwrap();
     assert_refused_early(&repo, &app);
 }
 
@@ -106,8 +104,7 @@ fn splitting_out_files() {
 fn splitting_out_hunks() {
     let mut repo = MockRepo::default();
     let mut app = stale();
-    handle_execute_split_out_hunks(&mut repo, &mut app, Oid::from("c".repeat(40)), vec![], 3)
-        .unwrap();
+    handle_execute_split_out_hunks(&mut repo, &mut app, oid_repeating('c'), vec![], 3).unwrap();
     assert_refused_early(&repo, &app);
 }
 

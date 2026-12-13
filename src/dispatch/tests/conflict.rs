@@ -175,14 +175,7 @@ fn conflict_tool_no_merge_tool_sets_error() {
         Ok(ToolRun::NoMergeTool),
     );
     assert!(matches!(action, LoopAction::Proceed));
-    assert!(app.status.is_error());
-    assert!(
-        app.status
-            .message
-            .as_deref()
-            .unwrap_or("")
-            .contains("No merge tool configured")
-    );
+    assert!(assert_error_get_message(&app).contains("No merge tool configured"));
 }
 
 #[test]
@@ -254,7 +247,7 @@ fn an_operation_that_fails_after_moving_the_branch_reloads_the_list() {
     };
     let mut app = AppState::default();
 
-    let outcome = repo.drop_commit(&Oid::from("c".repeat(40)), &Oid::from("a".repeat(40)));
+    let outcome = repo.drop_commit(&oid_repeating('c'), &oid_repeating('a'));
     let action = handle_rebase_outcome(&mut repo, &mut app, outcome, "Drop", "Dropped");
 
     assert!(matches!(action, LoopAction::ReloadPreserving));

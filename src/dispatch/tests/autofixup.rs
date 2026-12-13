@@ -23,44 +23,14 @@ use git_tailor::VirtualOid;
 use git_tailor::app::SquashMode as Mode;
 use git_tailor::autofixup::AutofixupPair;
 
-fn commit(oid: &str) -> CommitInfo {
-    CommitInfo {
-        oid: VirtualOid::Real(Oid::new(oid.repeat(40))),
-        summary: String::new(),
-        summary_key: Default::default(),
-        author: None,
-        date: None,
-        parent_oids: vec![],
-        message: String::new(),
-        author_email: None,
-        author_date: None,
-        committer: None,
-        committer_email: None,
-        commit_date: None,
-    }
+fn commit_with_oid_repeating(c: char) -> CommitInfo {
+    commit_info(VirtualOid::Real(oid_repeating(c)))
 }
 
-fn synthetic(oid: VirtualOid) -> CommitInfo {
-    CommitInfo {
-        oid,
-        summary: String::new(),
-        summary_key: Default::default(),
-        author: None,
-        date: None,
-        parent_oids: vec![],
-        message: String::new(),
-        author_email: None,
-        author_date: None,
-        committer: None,
-        committer_email: None,
-        commit_date: None,
-    }
-}
-
-fn pair(source: &str, target: &str) -> AutofixupPair {
+fn fixup_pair(source: char, target: char) -> AutofixupPair {
     AutofixupPair {
-        source_oid: Oid::new(source.repeat(40)),
-        target_oid: Oid::new(target.repeat(40)),
+        source_oid: oid_repeating(source),
+        target_oid: oid_repeating(target),
         source_summary: String::new(),
         target_summary: String::new(),
         source_message: String::new(),
@@ -84,16 +54,16 @@ fn list_with(commits: Vec<CommitInfo>, selection_index: usize) -> CommitListStat
 // Batch removes F1 and F2, folding both into T.
 fn commits() -> Vec<CommitInfo> {
     vec![
-        commit("a"),
-        commit("t"),
-        commit("1"),
-        commit("c"),
-        commit("2"),
+        commit_with_oid_repeating('a'),
+        commit_with_oid_repeating('t'),
+        commit_with_oid_repeating('1'),
+        commit_with_oid_repeating('c'),
+        commit_with_oid_repeating('2'),
     ]
 }
 
 fn pairs() -> Vec<AutofixupPair> {
-    vec![pair("1", "t"), pair("2", "t")]
+    vec![fixup_pair('1', 't'), fixup_pair('2', 't')]
 }
 
 #[test]
@@ -126,7 +96,7 @@ fn selection_on_the_first_fixup_also_lands_on_its_target() {
 #[test]
 fn synthetic_row_selection_falls_back_to_none() {
     let mut cs = commits();
-    cs.push(synthetic(VirtualOid::Unstaged));
+    cs.push(commit_info(VirtualOid::Unstaged));
     let idx = autofixup_target_selection_index(&cs, 5, &pairs());
     assert_eq!(idx, None, "synthetic rows aren't touched by autofixup");
 }
@@ -140,11 +110,11 @@ fn result_never_exceeds_the_commit_list_bounds() {
     assert!(idx < commits().len());
 }
 
-fn named(oid: &str, summary: &str) -> CommitInfo {
+fn commit_with_summary(c: char, summary: &str) -> CommitInfo {
     CommitInfo {
         summary: summary.to_string(),
         summary_key: summary.into(),
-        ..commit(oid)
+        ..commit_with_oid_repeating(c)
     }
 }
 
@@ -155,11 +125,11 @@ fn the_dialog_lists_a_fixup_left_in_place_because_its_target_is_ambiguous() {
     let mut app = AppState {
         list: list_with(
             vec![
-                named("1", "Tweak"),
-                named("2", "Tweak"),
-                named("3", "Add parser"),
-                named("4", "fixup! Add parser"),
-                named("5", "fixup! Tweak"),
+                commit_with_summary('1', "Tweak"),
+                commit_with_summary('2', "Tweak"),
+                commit_with_summary('3', "Add parser"),
+                commit_with_summary('4', "fixup! Add parser"),
+                commit_with_summary('5', "fixup! Tweak"),
             ],
             0,
         ),
@@ -167,7 +137,7 @@ fn the_dialog_lists_a_fixup_left_in_place_because_its_target_is_ambiguous() {
     };
 
     let mut repo = MockRepo::default();
-    app.list.tip = Oid::from("a".repeat(40));
+    app.list.tip = oid_repeating('a');
     app.list.branch = "refs/heads/main".to_string();
     crate::dispatch::autofixup::handle_prepare_autofixup_confirm(&mut repo, &mut app).unwrap();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -193,9 +163,9 @@ fn when_every_fixup_is_ambiguous_the_status_names_them() {
     let mut app = AppState {
         list: list_with(
             vec![
-                named("1", "Tweak"),
-                named("2", "Tweak"),
-                named("5", "fixup! Tweak"),
+                commit_with_summary('1', "Tweak"),
+                commit_with_summary('2', "Tweak"),
+                commit_with_summary('5', "fixup! Tweak"),
             ],
             0,
         ),
@@ -203,7 +173,7 @@ fn when_every_fixup_is_ambiguous_the_status_names_them() {
     };
 
     let mut repo = MockRepo::default();
-    app.list.tip = Oid::from("a".repeat(40));
+    app.list.tip = oid_repeating('a');
     app.list.branch = "refs/heads/main".to_string();
     crate::dispatch::autofixup::handle_prepare_autofixup_confirm(&mut repo, &mut app).unwrap();
 
@@ -225,8 +195,8 @@ fn execute_autofixup_reloads_selecting_the_computed_index() {
         &mut repo,
         &mut app,
         &mut pending,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
+        oid_repeating('a'),
+        oid_repeating('b'),
         pairs(),
         Default::default(),
     );
@@ -252,8 +222,8 @@ fn execute_autofixup_that_fails_after_moving_the_branch_reloads() {
         &mut repo,
         &mut app,
         &mut pending,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
+        oid_repeating('a'),
+        oid_repeating('b'),
         pairs(),
         Default::default(),
     );
@@ -284,8 +254,8 @@ fn execute_autofixup_stashes_the_index_when_it_hits_a_conflict() {
         &mut repo,
         &mut app,
         &mut pending,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
+        oid_repeating('a'),
+        oid_repeating('b'),
         pairs(),
         Default::default(),
     );

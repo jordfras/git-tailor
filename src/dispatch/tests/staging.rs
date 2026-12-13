@@ -27,8 +27,7 @@ fn stage_all_changed_reloads_and_reports_success() {
         "Nothing to stage",
     );
     assert!(matches!(action, LoopAction::Reload));
-    assert_eq!(app.status.message.as_deref(), Some("Staged all changes"));
-    assert!(!app.status.is_error());
+    assert_success_status(&app, "Staged all changes");
 }
 
 #[test]
@@ -45,8 +44,7 @@ fn stage_all_noop_reports_without_reload() {
         "Nothing to stage",
     );
     assert!(matches!(action, LoopAction::Proceed));
-    assert_eq!(app.status.message.as_deref(), Some("Nothing to stage"));
-    assert!(!app.status.is_error());
+    assert_success_status(&app, "Nothing to stage");
 }
 
 #[test]

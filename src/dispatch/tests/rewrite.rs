@@ -21,15 +21,9 @@ use super::*;
 fn execute_drop_complete_sets_success_message() {
     let mut repo = MockRepo::default();
     let mut app = AppState::default();
-    let result = handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
-    );
+    let result = handle_execute_drop(&mut repo, &mut app, oid_repeating('a'), oid_repeating('b'));
     assert!(matches!(result, Ok(LoopAction::ReloadPreserving)));
-    assert_eq!(app.status.message.as_deref(), Some("Commit dropped"));
-    assert!(!app.status.is_error());
+    assert_success_status(&app, "Commit dropped");
 }
 
 /// An operation that cannot record itself must not start. The refusal is taken
@@ -44,12 +38,7 @@ fn an_operation_is_refused_before_anything_when_the_journal_cannot_record_it() {
     };
     let mut app = AppState::default();
 
-    let result = handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
-    );
+    let result = handle_execute_drop(&mut repo, &mut app, oid_repeating('a'), oid_repeating('b'));
 
     assert!(matches!(result, Ok(LoopAction::Proceed)));
     assert!(app.status.is_error());
@@ -75,12 +64,7 @@ fn execute_drop_opens_stash_conflict_dialog_on_conflict() {
         ..MockRepo::default()
     };
     let mut app = AppState::default();
-    let result = handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
-    );
+    let result = handle_execute_drop(&mut repo, &mut app, oid_repeating('a'), oid_repeating('b'));
     assert!(matches!(result, Ok(LoopAction::Continue)));
     match &app.mode {
         AppMode::StashConflict(state) => {
@@ -101,30 +85,15 @@ fn execute_drop_error_sets_error_message() {
         ..MockRepo::default()
     };
     let mut app = AppState::default();
-    let _ = handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("a".repeat(40)),
-        Oid::from("b".repeat(40)),
-    );
-    assert!(app.status.is_error());
-    assert!(
-        app.status
-            .message
-            .as_deref()
-            .unwrap_or("")
-            .contains("Drop failed")
-    );
+    let _ = handle_execute_drop(&mut repo, &mut app, oid_repeating('a'), oid_repeating('b'));
+    assert!(assert_error_get_message(&app).contains("Drop failed"));
 }
 
 #[test]
 fn execute_move_complete_sets_success_message() {
     let mut repo = MockRepo::default();
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
-    let result = handle_execute_move(&mut repo, &mut app, Oid::from("a".repeat(40)), None);
+    let mut app = app_on_branch();
+    let result = handle_execute_move(&mut repo, &mut app, oid_repeating('a'), None);
     assert!(matches!(result, Ok(LoopAction::ReloadPreserving)));
-    assert_eq!(app.status.message.as_deref(), Some("Commit moved"));
-    assert!(!app.status.is_error());
+    assert_success_status(&app, "Commit moved");
 }

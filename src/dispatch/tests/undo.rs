@@ -29,8 +29,7 @@ fn worktree_preserving_undo_skips_autostash() {
     let result = handle_undo(&mut repo, &mut app);
     assert!(matches!(result, Ok(LoopAction::Reload)));
     assert_eq!(repo.autostash_save_calls.get(), 0);
-    assert_eq!(app.status.message.as_deref(), Some("Undid stage all"));
-    assert!(!app.status.is_error());
+    assert_success_status(&app, "Undid stage all");
 }
 
 #[test]

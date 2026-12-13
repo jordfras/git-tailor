@@ -28,16 +28,14 @@ use git_tailor::repo::WorktreeSource;
 #[test]
 fn a_commit_source_is_prepared_behind_the_autostash() {
     let mut repo = MockRepo::default();
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
 
     let prepared = prepare_source(&mut repo, &mut app, &commit_source(), &target(), "Squash")
         .unwrap()
         .expect("a commit source prepares");
 
     assert_eq!(repo.autostash_save_calls.get(), 1);
-    assert_eq!(prepared.source_oid(), &Oid::from("b".repeat(40)));
+    assert_eq!(prepared.source_oid(), &oid_repeating('b'));
     prepared.discard();
 }
 
@@ -49,9 +47,7 @@ fn a_worktree_row_is_prepared_without_the_autostash() {
         lift: LiftOutcome::Lifted,
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
 
     let prepared = prepare_source(&mut repo, &mut app, &worktree_source(), &target(), "Squash")
         .unwrap()
@@ -79,9 +75,7 @@ fn an_empty_worktree_row_says_there_is_nothing_to_fold() {
         ("Fixup", "Nothing to fixup"),
     ] {
         let mut repo = MockRepo::default();
-        let mut app = AppState::default();
-        app.list.tip = Oid::from("a".repeat(40));
-        app.list.branch = "refs/heads/main".to_string();
+        let mut app = app_on_branch();
 
         let prepared =
             prepare_source(&mut repo, &mut app, &worktree_source(), &target(), label).unwrap();
@@ -100,9 +94,7 @@ fn a_failed_lift_reports_the_underlying_cause() {
         lift: LiftOutcome::Error,
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
 
     assert!(
         prepare_source(&mut repo, &mut app, &worktree_source(), &target(), "Squash")
@@ -128,9 +120,7 @@ fn a_prepared_source_that_names_no_ending_trips() {
         lift: LiftOutcome::Lifted,
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
 
     let _prepared = prepare_source(&mut repo, &mut app, &worktree_source(), &target(), "Squash")
         .unwrap()
@@ -145,9 +135,7 @@ fn abandoning_a_lifted_row_unwinds_the_temporary_commit() {
         lift: LiftOutcome::Lifted,
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let prepared = prepare_source(&mut repo, &mut app, &worktree_source(), &target(), "Squash")
         .unwrap()
         .unwrap();
@@ -173,9 +161,7 @@ fn a_failed_unwind_names_the_temporary_commit_and_reloads() {
         restore_lifted_ok: false,
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let prepared = prepare_source(&mut repo, &mut app, &worktree_source(), &target(), "Squash")
         .unwrap()
         .unwrap();
@@ -203,9 +189,7 @@ fn a_failed_unwind_names_the_temporary_commit_and_reloads() {
 #[test]
 fn abandoning_a_commit_source_restores_the_autostash() {
     let mut repo = MockRepo::default();
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let prepared = prepare_source(&mut repo, &mut app, &commit_source(), &target(), "Squash")
         .unwrap()
         .unwrap();
@@ -233,9 +217,7 @@ fn abandoning_a_commit_source_reports_an_autostash_it_cannot_restore() {
         autostash_restore_errs: true,
         ..MockRepo::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let prepared = prepare_source(&mut repo, &mut app, &commit_source(), &target(), "Squash")
         .unwrap()
         .unwrap();
@@ -247,11 +229,9 @@ fn abandoning_a_commit_source_reports_an_autostash_it_cannot_restore() {
         LoopAction::Proceed,
     );
 
-    let message = app.status.message.as_deref().unwrap_or("").to_string();
-    assert!(app.status.is_error());
+    let message = assert_error_get_message(&app);
     assert!(message.contains("Squash failed: nope"), "{message}");
-    assert!(message.contains("could not be restored"), "{message}");
-    assert!(message.contains("git stash list"), "{message}");
+    assert_names_the_stash(&message);
 }
 
 /// Giving up on resuming a paused operation reports an auto-stash it cannot
@@ -272,11 +252,9 @@ fn abandoning_a_resume_reports_an_autostash_it_cannot_restore() {
         LoopAction::Continue,
     );
 
-    let message = app.status.message.as_deref().unwrap_or("").to_string();
-    assert!(app.status.is_error());
+    let message = assert_error_get_message(&app);
     assert!(message.contains("empty commit message"), "{message}");
-    assert!(message.contains("could not be restored"), "{message}");
-    assert!(message.contains("git stash list"), "{message}");
+    assert_names_the_stash(&message);
 }
 
 /// Giving up on a resume whose abort is refused keeps the conflict dialog, says
@@ -351,9 +329,7 @@ fn a_conflict_probe_from_a_row_is_reported_as_a_conflict() {
         squash_probe: SquashProbe::Conflict,
         ..Default::default()
     };
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
+    let mut app = app_on_branch();
     let prepared = prepare_source(&mut repo, &mut app, &worktree_source(), &target(), "Fixup")
         .unwrap()
         .unwrap();
@@ -361,7 +337,7 @@ fn a_conflict_probe_from_a_row_is_reported_as_a_conflict() {
     let probe = repo
         .squash_try_combine(
             prepared.source_oid(),
-            &Oid::from("b".repeat(40)),
+            &oid_repeating('b'),
             "the target commit".into(),
             SquashMode::Fixup,
             prepared.head_oid(),
@@ -386,11 +362,11 @@ fn a_failed_conflict_probe_reports_the_underlying_cause() {
 
     let error = repo
         .squash_try_combine(
-            &Oid::from("b".repeat(40)),
-            &Oid::from("c".repeat(40)),
+            &oid_repeating('b'),
+            &oid_repeating('c'),
             "the target commit".into(),
             SquashMode::Fixup,
-            &Oid::from("a".repeat(40)),
+            &oid_repeating('a'),
         )
         .unwrap_err();
 
