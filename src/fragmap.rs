@@ -310,48 +310,9 @@ pub fn assign_hunk_groups(
     let lineages = FileLineages::new(commit_diffs);
     let file_commits = collect_file_commits(commit_diffs, &lineages);
 
-    // Attribute every hunk, walking files alphabetically and hunks top to
-    // bottom so groups appear in a stable, positional order.
-    let mut attributed: Vec<(FileId, Vec<Vec<attribution::AttributedFragment>>)> = Vec::new();
-    for file in lineages.sorted(file_commits.keys().copied()) {
-        if let Some(per_hunk) = attribution::attribute_target_hunks(&file_commits[&file], k) {
-            attributed.push((file, per_hunk));
-        }
-    }
+    let attributed = attribute_target(&file_commits, &lineages, k);
+    let fragmented_hunk = hunk_to_fragment(&attributed);
 
-    // A hunk's relation set is the union of its lines' relation sets.
-    let hunk_union = |fragments: &[attribution::AttributedFragment]| -> Vec<CommitPos> {
-        let mut union: Vec<CommitPos> = fragments
-            .iter()
-            .flat_map(|f| f.related.iter().copied())
-            .collect();
-        union.sort();
-        union.dedup();
-        union
-    };
-    // Rescue check: when every hunk has the same relation set the split would
-    // be refused, so pick ONE hunk with more than one distinct per-line
-    // relation pattern — its fragments are then routed individually below.
-    let distinct_unions: HashSet<Vec<CommitPos>> = attributed
-        .iter()
-        .flat_map(|(_, per_hunk)| per_hunk.iter().map(|fragments| hunk_union(fragments)))
-        .collect();
-    let mut cut_target: Option<(FileId, HunkPos)> = None;
-    if distinct_unions.len() < 2 {
-        'search: for &(file, ref per_hunk) in &attributed {
-            for (hunk, fragments) in per_hunk.iter().enumerate() {
-                let distinct_patterns: HashSet<&Vec<CommitPos>> =
-                    fragments.iter().map(|f| &f.related).collect();
-                if distinct_patterns.len() >= 2 {
-                    cut_target = Some((file, HunkPos(hunk)));
-                    break 'search;
-                }
-            }
-        }
-    }
-
-    // Which column each of K's hunks sits in.
-    //
     // Hunks in different columns are separate pieces of the commit and must
     // never merge, whatever their relation sets say. Relation alone cannot see
     // this: a hunk that only inserts lines rewrites nobody's output, so every
@@ -366,73 +327,36 @@ pub fn assign_hunk_groups(
                 files_total,
             })
         };
-        let Some(columns) = build_target_columns(&file_commits[&file], commit_diffs, k, &mut poll)
-        else {
-            return Err(Interrupted);
-        };
-        let Some((_, k_hunks)) = file_commits[&file].iter().find(|(commit, _)| *commit == k) else {
-            continue;
-        };
-        // Each hunk is the graph node built from it, so its column is that
-        // node's. Matched by span, not overlap: a deletion's span is empty.
-        for (hunk_idx, hunk) in k_hunks.iter().enumerate() {
-            let span = spg::SpgSpan::from_new_hunk(hunk);
-            if let Some(column) = columns.iter().find(|column| column.span == span) {
-                column_of.insert((file, HunkPos(hunk_idx)), column.touching.clone());
-            }
-        }
+        let columns = target_hunk_columns(&file_commits[&file], commit_diffs, k, &mut poll)
+            .ok_or(Interrupted)?;
+        column_of.extend(
+            columns
+                .into_iter()
+                .map(|(hunk, column)| ((file, hunk), column)),
+        );
     }
 
-    // Group hunks by column and relation set — and the cut hunk's sides by
-    // relation set alone, since they are pieces of one hunk and what is
-    // separable there is bounded by the hunk, not by how many columns the
-    // pairings generate. Indexed in order of first appearance so the split
-    // pieces come out positionally.
-    type GroupKey = (Option<Vec<VirtualOid>>, Vec<CommitPos>);
-    let mut patterns: Vec<GroupKey> = Vec::new();
-    let group_of = |key: GroupKey, patterns: &mut Vec<GroupKey>| -> usize {
-        match patterns.iter().position(|p| *p == key) {
-            Some(group) => group,
-            None => {
-                patterns.push(key);
-                patterns.len() - 1
-            }
-        }
-    };
-
-    let mut by_file: HashMap<FileId, Vec<HunkAssignment>> = HashMap::new();
-    for &(file, ref per_hunk) in &attributed {
-        let entries: Vec<HunkAssignment> = per_hunk
-            .iter()
-            .enumerate()
-            .map(|(hunk_idx, fragments)| {
-                let hunk = HunkPos(hunk_idx);
-                if cut_target == Some((file, hunk)) {
-                    let assigned: Vec<FragmentAssignment> = fragments
-                        .iter()
-                        .map(|f| FragmentAssignment {
-                            fragment: f.fragment,
-                            group: group_of(
-                                (column_of.get(&(file, hunk)).cloned(), f.related.clone()),
-                                &mut patterns,
-                            ),
-                        })
-                        .collect();
-                    HunkAssignment::Fragmented {
-                        fragments: assigned,
-                    }
-                } else {
-                    HunkAssignment::Whole {
-                        group: group_of(
-                            (column_of.get(&(file, hunk)).cloned(), hunk_union(fragments)),
-                            &mut patterns,
-                        ),
-                    }
-                }
-            })
-            .collect();
-        by_file.insert(file, entries);
-    }
+    let mut numbers = GroupNumbers::default();
+    let by_file: HashMap<FileId, Vec<HunkAssignment>> = attributed
+        .iter()
+        .map(|(file, per_hunk)| {
+            let entries = per_hunk
+                .iter()
+                .enumerate()
+                .map(|(hunk_idx, fragments)| {
+                    let hunk = (*file, HunkPos(hunk_idx));
+                    let column = column_of.get(&hunk).cloned();
+                    assign_hunk(
+                        &mut numbers,
+                        column,
+                        fragments,
+                        fragmented_hunk == Some(hunk),
+                    )
+                })
+                .collect();
+            (*file, entries)
+        })
+        .collect();
 
     let by_change = (0..commit_diffs[k.0].files.len())
         .map(|change| {
@@ -444,9 +368,150 @@ pub fn assign_hunk_groups(
         .collect();
 
     Ok(Some(HunkGroupAssignment {
-        group_count: patterns.len(),
+        group_count: numbers.count(),
         by_change,
     }))
+}
+
+/// One file's hunks of the commit being split, each as its attributed
+/// fragments.
+type AttributedHunks = Vec<Vec<attribution::AttributedFragment>>;
+
+/// `k`'s hunks with their attributions, files alphabetically and hunks top to
+/// bottom, so groups appear in a stable, positional order.
+fn attribute_target(
+    file_commits: &HashMap<FileId, Vec<(CommitPos, Vec<HunkInfo>)>>,
+    lineages: &FileLineages,
+    k: CommitPos,
+) -> Vec<(FileId, AttributedHunks)> {
+    lineages
+        .sorted(file_commits.keys().copied())
+        .into_iter()
+        .filter_map(|file| {
+            Some((
+                file,
+                attribution::attribute_target_hunks(&file_commits[&file], k)?,
+            ))
+        })
+        .collect()
+}
+
+/// Every commit any line of the hunk relates to: an earlier one whose lines it
+/// rewrites, or a later one that rewrites it.
+fn related_commits(fragments: &[attribution::AttributedFragment]) -> Vec<CommitPos> {
+    let mut commits: Vec<CommitPos> = fragments
+        .iter()
+        .flat_map(|f| f.related.iter().copied())
+        .collect();
+    commits.sort();
+    commits.dedup();
+    commits
+}
+
+/// When every hunk relates to the same commits, the split would make a single
+/// piece and be refused. Then this picks the first hunk whose lines relate to
+/// different commits, so its lines can be grouped one by one. `None` otherwise.
+fn hunk_to_fragment(attributed: &[(FileId, AttributedHunks)]) -> Option<(FileId, HunkPos)> {
+    let distinct: HashSet<Vec<CommitPos>> = attributed
+        .iter()
+        .flat_map(|(_, per_hunk)| per_hunk.iter().map(|fragments| related_commits(fragments)))
+        .collect();
+    if distinct.len() >= 2 {
+        return None;
+    }
+    attributed
+        .iter()
+        .flat_map(|(file, per_hunk)| {
+            per_hunk
+                .iter()
+                .enumerate()
+                .map(move |(hunk_idx, fragments)| ((*file, HunkPos(hunk_idx)), fragments))
+        })
+        .find(|(_, fragments)| {
+            let patterns: HashSet<&Vec<CommitPos>> = fragments.iter().map(|f| &f.related).collect();
+            patterns.len() >= 2
+        })
+        .map(|(hunk, _)| hunk)
+}
+
+/// The column each of `k`'s hunks in one file sits in: the commits touching
+/// the node built from it. `None` when `poll` asks to stop.
+fn target_hunk_columns(
+    file_hunks: &[(CommitPos, Vec<HunkInfo>)],
+    commit_diffs: &[CommitDiff],
+    k: CommitPos,
+    poll: &mut impl FnMut() -> bool,
+) -> Option<Vec<(HunkPos, Vec<VirtualOid>)>> {
+    let columns = build_target_columns(file_hunks, commit_diffs, k, poll)?;
+    let Some((_, k_hunks)) = file_hunks.iter().find(|(commit, _)| *commit == k) else {
+        return Some(Vec::new());
+    };
+    // Matched by span, not overlap: a deletion's span is empty.
+    let hunk_columns = k_hunks.iter().enumerate().filter_map(|(hunk_idx, hunk)| {
+        let span = spg::SpgSpan::from_new_hunk(hunk);
+        let column = columns.iter().find(|column| column.span == span)?;
+        Some((HunkPos(hunk_idx), column.touching.clone()))
+    });
+    Some(hunk_columns.collect())
+}
+
+/// What a hunk, or a fragment of the fragmented hunk, is grouped by: its
+/// column and the commits it relates to. The fragmented hunk's fragments share
+/// its column, so they divide by related commits alone: what is separable
+/// there is bounded by the hunk, not by how many columns the pairings generate.
+#[derive(PartialEq)]
+struct GroupKey {
+    column: Option<Vec<VirtualOid>>,
+    related: Vec<CommitPos>,
+}
+
+/// Group numbers, handed out in order of first appearance so the split
+/// pieces come out positionally.
+#[derive(Default)]
+struct GroupNumbers(Vec<GroupKey>);
+
+impl GroupNumbers {
+    /// `key`'s group number, giving a new key the next one.
+    fn number_for(&mut self, key: GroupKey) -> usize {
+        match self.0.iter().position(|known| *known == key) {
+            Some(group) => group,
+            None => {
+                self.0.push(key);
+                self.0.len() - 1
+            }
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// One hunk's assignment: whole, by the commits it relates to, or for the
+/// fragmented hunk fragment by fragment.
+fn assign_hunk(
+    numbers: &mut GroupNumbers,
+    column: Option<Vec<VirtualOid>>,
+    fragments: &[attribution::AttributedFragment],
+    fragmented: bool,
+) -> HunkAssignment {
+    if !fragmented {
+        let related = related_commits(fragments);
+        return HunkAssignment::Whole {
+            group: numbers.number_for(GroupKey { column, related }),
+        };
+    }
+    let fragments = fragments
+        .iter()
+        .map(|f| FragmentAssignment {
+            fragment: f.fragment,
+            group: numbers.number_for(GroupKey {
+                column: column.clone(),
+                related: f.related.clone(),
+            }),
+        })
+        .collect();
+    HunkAssignment::Fragmented { fragments }
 }
 
 impl FragMap {
