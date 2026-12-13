@@ -27,7 +27,7 @@ const HEADER_STYLE: Style = Style::new().fg(Color::White).bg(Color::Green);
 
 use crate::VirtualOid;
 use crate::app::search::SearchDirection;
-use crate::app::{AppAction, AppState, KeyCommand};
+use crate::app::{AppAction, AppState, KeyCommand, ScrollState};
 use crate::repo::RepoRead;
 use crate::views::palette::Colors;
 
@@ -299,18 +299,16 @@ fn render_with_footer(frame: &mut Frame, app: &mut AppState, area: Rect, footer_
             render_scrollbar(
                 frame,
                 layout.v_scrollbar_area,
-                scroll_offset,
-                layout.total_lines,
-                layout.visible_height,
+                app.detail.v,
+                ScrollbarOrientation::VerticalLeft,
             );
         }
         if layout.max_h_scroll > 0 && layout.text_area_width > 0 {
-            render_h_scrollbar(
+            render_scrollbar(
                 frame,
                 layout.h_scrollbar_area,
-                h_scroll,
-                layout.max_line_width,
-                layout.text_area_width,
+                app.detail.h,
+                ScrollbarOrientation::HorizontalBottom,
             );
         }
     }
@@ -520,8 +518,6 @@ struct ScrollLayout {
     text_area: Rect,
     v_scrollbar_area: Rect,
     h_scrollbar_area: Rect,
-    total_lines: usize,
-    max_line_width: usize,
     text_area_width: usize,
     visible_height: usize,
     max_scroll: usize,
@@ -573,8 +569,6 @@ fn compute_scroll_layout(content_area: Rect, content: &[Line<'_>]) -> ScrollLayo
         text_area,
         v_scrollbar_area,
         h_scrollbar_area,
-        total_lines,
-        max_line_width,
         text_area_width,
         visible_height,
         max_scroll,
@@ -618,43 +612,25 @@ fn get_status_color(status: FileStatus) -> Color {
     }
 }
 
-/// Render a vertical scrollbar indicating scroll position.
+/// A scrollbar for `scroll`, whose bounds the render pass has already set.
 fn render_scrollbar(
     frame: &mut Frame,
     area: Rect,
-    scroll_offset: usize,
-    total_lines: usize,
-    visible_height: usize,
+    scroll: ScrollState,
+    orientation: ScrollbarOrientation,
 ) {
-    if area.height == 0 || total_lines == 0 {
+    if area.is_empty() {
         return;
     }
-    let max_scroll = total_lines.saturating_sub(visible_height);
-    let mut state = ScrollbarState::new(max_scroll).position(scroll_offset);
-    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalLeft)
+    let track = match orientation {
+        ScrollbarOrientation::VerticalLeft | ScrollbarOrientation::VerticalRight => "│",
+        ScrollbarOrientation::HorizontalBottom | ScrollbarOrientation::HorizontalTop => "─",
+    };
+    let mut state = ScrollbarState::new(scroll.max).position(scroll.offset);
+    let scrollbar = Scrollbar::new(orientation)
         .begin_symbol(None)
         .end_symbol(None)
-        .track_symbol(Some("│"));
-    frame.render_stateful_widget(scrollbar, area, &mut state);
-}
-
-/// Render a horizontal scrollbar indicating horizontal scroll position.
-fn render_h_scrollbar(
-    frame: &mut Frame,
-    area: Rect,
-    h_scroll: usize,
-    max_line_width: usize,
-    visible_width: usize,
-) {
-    if area.width == 0 || max_line_width == 0 {
-        return;
-    }
-    let max_h_scroll = max_line_width.saturating_sub(visible_width);
-    let mut state = ScrollbarState::new(max_h_scroll).position(h_scroll);
-    let scrollbar = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-        .begin_symbol(None)
-        .end_symbol(None)
-        .track_symbol(Some("─"));
+        .track_symbol(Some(track));
     frame.render_stateful_widget(scrollbar, area, &mut state);
 }
 
