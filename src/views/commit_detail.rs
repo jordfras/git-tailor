@@ -30,6 +30,7 @@ use crate::app::search::SearchDirection;
 use crate::app::{AppAction, AppState, KeyCommand, ScrollState};
 use crate::repo::RepoRead;
 use crate::views::palette::Colors;
+use crate::views::search_bar::SearchBarInfo;
 
 mod search;
 
@@ -220,8 +221,7 @@ pub fn render_without_footer(frame: &mut Frame, app: &mut AppState, area: Rect) 
 }
 
 fn render_with_footer(frame: &mut Frame, app: &mut AppState, area: Rect, footer_height: u16) {
-    // Split area into header, content, optional search bar, and footer.
-    // When search is active the search bar occupies one row above the footer.
+    // When search is active the search bar takes the row above the footer.
     let search_bar_height: u16 = if app.detail.search.active { 1 } else { 0 };
     let [header_area, content_area, search_bar_area, footer_area] = Layout::vertical([
         Constraint::Length(1),
@@ -231,89 +231,15 @@ fn render_with_footer(frame: &mut Frame, app: &mut AppState, area: Rect, footer_
     ])
     .areas(area);
 
-    // Render header: title on the left, current diff context lines on the right.
-    let title = "Commit information";
-    let context = format!("context: {} ", app.detail.context_lines.0);
-    let width = header_area.width as usize;
-    let pad = width.saturating_sub(title.len() + context.len());
-    let header_line = Line::from(vec![
-        Span::raw(title.to_string()),
-        Span::raw(" ".repeat(pad)),
-        Span::raw(context),
-    ]);
-    let header = Paragraph::new(header_line).style(app.colors.resolve_style(HEADER_STYLE));
-    frame.render_widget(header, header_area);
-
-    // Render content
-    let mut search_info = None;
-    if app.list.rows().is_empty() {
+    render_header(frame, app, header_area);
+    let search_info = if app.list.rows().is_empty() {
         let placeholder = Paragraph::new("No commits")
             .style(Style::default().fg(app.colors.resolve(Color::DarkGray)));
         frame.render_widget(placeholder, content_area);
+        None
     } else {
-        let selected = app.list.rows()[app.list.selection_index].commit.clone();
-
-        let mut content = build_metadata_lines(&selected, app.colors);
-        let mut file_start_lines = Vec::new();
-        let mut prefixed_lines = Vec::new();
-        if let Some(diff) = &app.detail.diff
-            && !diff.files.is_empty()
-        {
-            content.extend(build_file_list_lines(&diff.files, app.colors));
-            let (diff_lines, file_offsets, prefixed) = build_diff_lines(&diff.files, app.colors);
-            let diff_start = content.len();
-            file_start_lines = file_offsets.iter().map(|&o| diff_start + o).collect();
-            prefixed_lines = prefixed.iter().map(|&o| diff_start + o).collect();
-            content.extend(diff_lines);
-        }
-        app.detail.file_start_lines = file_start_lines;
-
-        let layout = compute_scroll_layout(content_area, &content);
-
-        // Record the bounds — and with them clamp the stored offsets, which
-        // matters when the content shrinks (e.g. reducing the diff context
-        // lines) so the offset snaps to the new bottom instead of leaving the
-        // user stuck unable to scroll up. Search runs after, and needs the
-        // clamped offsets to judge whether the current match is on screen.
-        app.detail
-            .v
-            .set_bounds(layout.max_scroll, layout.visible_height);
-        app.detail
-            .h
-            .set_bounds(layout.max_h_scroll, layout.text_area_width);
-
-        if app.detail.scroll_to_matching_path {
-            app.detail.scroll_to_matching_path = false;
-            scroll_to_first_matching_file(app);
-        }
-
-        (content, search_info) = search::apply(app, content, &prefixed_lines);
-
-        let scroll_offset = app.detail.v.offset;
-        let h_scroll = app.detail.h.offset;
-
-        let paragraph = Paragraph::new(content).scroll((scroll_offset as u16, h_scroll as u16));
-        frame.render_widget(paragraph, layout.text_area);
-
-        if layout.max_scroll > 0 && layout.visible_height > 0 {
-            render_scrollbar(
-                frame,
-                layout.v_scrollbar_area,
-                app.detail.v,
-                ScrollbarOrientation::VerticalLeft,
-            );
-        }
-        if layout.max_h_scroll > 0 && layout.text_area_width > 0 {
-            render_scrollbar(
-                frame,
-                layout.h_scrollbar_area,
-                app.detail.h,
-                ScrollbarOrientation::HorizontalBottom,
-            );
-        }
-    }
-
-    // Render search bar (row above footer, only when search is active)
+        render_content(frame, app, content_area)
+    };
     if app.detail.search.active {
         super::search_bar::render(
             frame,
@@ -324,8 +250,90 @@ fn render_with_footer(frame: &mut Frame, app: &mut AppState, area: Rect, footer_
             search_bar_area,
         );
     }
-
     super::commit_list::render_footer(frame, app, footer_area);
+}
+
+/// The title on the left, and the diff's context lines on the right.
+fn render_header(frame: &mut Frame, app: &AppState, area: Rect) {
+    let title = "Commit information";
+    let context = format!("context: {} ", app.detail.context_lines.0);
+    let pad = (area.width as usize).saturating_sub(title.len() + context.len());
+    let header_line = Line::from(vec![
+        Span::raw(title.to_string()),
+        Span::raw(" ".repeat(pad)),
+        Span::raw(context),
+    ]);
+    let header = Paragraph::new(header_line).style(app.colors.resolve_style(HEADER_STYLE));
+    frame.render_widget(header, area);
+}
+
+/// The selected commit's metadata and diff, scrollable both ways and
+/// searched. Returns what the search bar reports.
+fn render_content(frame: &mut Frame, app: &mut AppState, area: Rect) -> Option<SearchBarInfo> {
+    let (content, prefixed_lines) = build_content(app);
+    let layout = compute_scroll_layout(area, &content);
+
+    // Record the bounds — and with them clamp the stored offsets, which
+    // matters when the content shrinks (e.g. reducing the diff context
+    // lines) so the offset snaps to the new bottom instead of leaving the
+    // user stuck unable to scroll up. Search runs after, and needs the
+    // clamped offsets to judge whether the current match is on screen.
+    app.detail
+        .v
+        .set_bounds(layout.max_scroll, layout.visible_height);
+    app.detail
+        .h
+        .set_bounds(layout.max_h_scroll, layout.text_area_width);
+
+    if app.detail.scroll_to_matching_path {
+        app.detail.scroll_to_matching_path = false;
+        scroll_to_first_matching_file(app);
+    }
+
+    let (content, search_info) = search::apply(app, content, &prefixed_lines);
+    let paragraph =
+        Paragraph::new(content).scroll((app.detail.v.offset as u16, app.detail.h.offset as u16));
+    frame.render_widget(paragraph, layout.text_area);
+
+    if layout.max_scroll > 0 && layout.visible_height > 0 {
+        render_scrollbar(
+            frame,
+            layout.v_scrollbar_area,
+            app.detail.v,
+            ScrollbarOrientation::VerticalLeft,
+        );
+    }
+    if layout.max_h_scroll > 0 && layout.text_area_width > 0 {
+        render_scrollbar(
+            frame,
+            layout.h_scrollbar_area,
+            app.detail.h,
+            ScrollbarOrientation::HorizontalBottom,
+        );
+    }
+    search_info
+}
+
+/// The selected commit's lines: its metadata, then for a diff with files the
+/// file list and the diff. Records where each file's diff starts, and returns
+/// the lines with the indices of those drawn with a diff prefix.
+fn build_content(app: &mut AppState) -> (Vec<Line<'static>>, Vec<usize>) {
+    let selected = &app.list.rows()[app.list.selection_index].commit;
+    let mut content = build_metadata_lines(selected, app.colors);
+    let mut file_start_lines = Vec::new();
+    let mut prefixed_lines = Vec::new();
+    if let Some(diff) = &app.detail.diff
+        && !diff.files.is_empty()
+    {
+        content.extend(build_file_list_lines(&diff.files, app.colors));
+        let (diff_lines, file_offsets, prefixed) = build_diff_lines(&diff.files, app.colors);
+        let diff_start = content.len();
+        file_start_lines = file_offsets.iter().map(|&o| diff_start + o).collect();
+        prefixed_lines = prefixed.iter().map(|&o| diff_start + o).collect();
+        content.extend(diff_lines);
+    }
+    app.detail.file_start_lines = file_start_lines;
+    (content, prefixed_lines)
 }
 
 /// Build the metadata section: OID, full message, author, dates, committer.
