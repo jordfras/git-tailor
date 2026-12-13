@@ -45,6 +45,37 @@ enum FileStatus {
     Renamed,
 }
 
+impl FileStatus {
+    fn of(file: &crate::FileDiff) -> Self {
+        use crate::DeltaStatus;
+        match file.status {
+            DeltaStatus::Added => FileStatus::Added,
+            DeltaStatus::Deleted => FileStatus::Deleted,
+            DeltaStatus::Renamed | DeltaStatus::Copied => FileStatus::Renamed,
+            _ => FileStatus::Modified,
+        }
+    }
+
+    /// The letter the file list shows for it.
+    fn letter(self) -> &'static str {
+        match self {
+            FileStatus::Added => "A",
+            FileStatus::Modified => "M",
+            FileStatus::Deleted => "D",
+            FileStatus::Renamed => "R",
+        }
+    }
+
+    fn color(self) -> Color {
+        match self {
+            FileStatus::Added => Color::Green,
+            FileStatus::Modified => Color::Blue,
+            FileStatus::Deleted => Color::Red,
+            FileStatus::Renamed => Color::Cyan,
+        }
+    }
+}
+
 /// Handle an action while in CommitDetail mode.
 pub fn handle_key(action: KeyCommand, app: &mut AppState) -> AppAction {
     match action {
@@ -326,11 +357,19 @@ fn build_content(app: &mut AppState) -> (Vec<Line<'static>>, Vec<usize>) {
         && !diff.files.is_empty()
     {
         content.extend(build_file_list_lines(&diff.files, app.colors));
-        let (diff_lines, file_offsets, prefixed) = build_diff_lines(&diff.files, app.colors);
+        let section = DiffSection::build(&diff.files, app.colors);
         let diff_start = content.len();
-        file_start_lines = file_offsets.iter().map(|&o| diff_start + o).collect();
-        prefixed_lines = prefixed.iter().map(|&o| diff_start + o).collect();
-        content.extend(diff_lines);
+        file_start_lines = section
+            .file_starts
+            .iter()
+            .map(|&o| diff_start + o)
+            .collect();
+        prefixed_lines = section
+            .prefixed_lines
+            .iter()
+            .map(|&o| diff_start + o)
+            .collect();
+        content.extend(section.lines);
     }
     app.detail.file_start_lines = file_start_lines;
     (content, prefixed_lines)
@@ -413,15 +452,13 @@ fn build_file_list_lines(files: &[crate::FileDiff], colors: Colors) -> Vec<Line<
     ];
 
     for file in files {
-        let (status, path) = get_file_status_and_path(file);
-        let status_str = format_file_status(status);
-        let status_color = colors.resolve(get_status_color(status));
+        let status = FileStatus::of(file);
         lines.push(Line::from(vec![
             Span::styled(
-                format!("  {} ", status_str),
-                Style::default().fg(status_color),
+                format!("  {} ", status.letter()),
+                Style::default().fg(colors.resolve(status.color())),
             ),
-            Span::raw(path),
+            Span::raw(file.display_path()),
         ]));
     }
 
@@ -445,80 +482,86 @@ pub(super) fn hunkless_marker(file: &crate::FileDiff) -> &'static str {
     }
 }
 
-/// Build the "Diff:" section with file headers, hunk headers, and +/- lines.
-/// Returns the lines and two vecs of indices within them: where each file's
-/// `--- ` header starts, and the lines drawn with a `+`, `-` or ` ` prefix.
-fn build_diff_lines(
-    files: &[crate::FileDiff],
-    colors: Colors,
-) -> (Vec<Line<'static>>, Vec<usize>, Vec<usize>) {
-    let white = colors.resolve(Color::White);
-    let mut lines = vec![
-        Line::from(""),
-        Line::from(Span::styled(
-            "Diff:",
-            Style::default().fg(colors.resolve(Color::Yellow)),
-        )),
-        Line::from(""),
-    ];
+/// The "Diff:" section: each file's `---`/`+++` header, then its hunks.
+struct DiffSection {
+    lines: Vec<Line<'static>>,
+    /// Where each file's `--- ` header is in `lines`.
+    file_starts: Vec<usize>,
+    /// The lines in `lines` drawn with a `+`, `-` or ` ` prefix.
+    prefixed_lines: Vec<usize>,
+}
 
-    let mut file_header_indices: Vec<usize> = Vec::new();
-    let mut prefixed_lines = Vec::new();
+impl DiffSection {
+    fn build(files: &[crate::FileDiff], colors: Colors) -> Self {
+        let mut section = DiffSection {
+            lines: vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Diff:",
+                    Style::default().fg(colors.resolve(Color::Yellow)),
+                )),
+                Line::from(""),
+            ],
+            file_starts: Vec::new(),
+            prefixed_lines: Vec::new(),
+        };
+        for file in files {
+            section.push_file(file, colors);
+        }
+        section
+    }
 
-    for file in files {
+    fn push_file(&mut self, file: &crate::FileDiff, colors: Colors) {
+        let header = Style::default().fg(colors.resolve(Color::White));
         let old_path = diff_path_with_prefix(file.old_path.as_deref(), "a");
         let new_path = diff_path_with_prefix(file.new_path.as_deref(), "b");
-
-        file_header_indices.push(lines.len());
-        lines.push(Line::from(Span::styled(
-            format!("--- {}", old_path),
-            Style::default().fg(white),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("+++ {}", new_path),
-            Style::default().fg(white),
-        )));
+        self.file_starts.push(self.lines.len());
+        self.lines
+            .push(Line::from(Span::styled(format!("--- {old_path}"), header)));
+        self.lines
+            .push(Line::from(Span::styled(format!("+++ {new_path}"), header)));
 
         if file.hunks.is_empty() {
-            lines.push(Line::from(Span::styled(
+            self.lines.push(Line::from(Span::styled(
                 hunkless_marker(file),
                 Style::default().fg(colors.resolve(Color::DarkGray)),
             )));
         }
-
         for hunk in &file.hunks {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "@@ -{},{} +{},{} @@",
-                    hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
-                ),
-                Style::default().fg(colors.resolve(Color::Cyan)),
-            )));
-
-            for diff_line in &hunk.lines {
-                use crate::DiffLineKind;
-                let (prefix, style) = match diff_line.kind {
-                    DiffLineKind::Addition => {
-                        ("+", Style::default().fg(colors.resolve(Color::Green)))
-                    }
-                    DiffLineKind::Deletion => {
-                        ("-", Style::default().fg(colors.resolve(Color::Red)))
-                    }
-                    DiffLineKind::Context => (" ", Style::default().fg(white)),
-                };
-                let content_str = diff_line.content.trim_end_matches(['\n', '\r']);
-                prefixed_lines.push(lines.len());
-                lines.push(Line::from(vec![
-                    Span::styled(prefix, style),
-                    Span::styled(content_str.to_string(), style),
-                ]));
-            }
+            self.push_hunk(hunk, colors);
         }
-
-        lines.push(Line::from(""));
+        self.lines.push(Line::from(""));
     }
 
-    (lines, file_header_indices, prefixed_lines)
+    fn push_hunk(&mut self, hunk: &crate::Hunk, colors: Colors) {
+        self.lines.push(Line::from(Span::styled(
+            format!(
+                "@@ -{},{} +{},{} @@",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+            ),
+            Style::default().fg(colors.resolve(Color::Cyan)),
+        )));
+        for diff_line in &hunk.lines {
+            let (prefix, style) = diff_line_style(diff_line.kind, colors);
+            let content = diff_line.content.trim_end_matches(['\n', '\r']);
+            self.prefixed_lines.push(self.lines.len());
+            self.lines.push(Line::from(vec![
+                Span::styled(prefix, style),
+                Span::styled(content.to_string(), style),
+            ]));
+        }
+    }
+}
+
+/// The prefix a diff line is drawn with, and its color.
+fn diff_line_style(kind: crate::DiffLineKind, colors: Colors) -> (&'static str, Style) {
+    use crate::DiffLineKind;
+    let (prefix, color) = match kind {
+        DiffLineKind::Addition => ("+", Color::Green),
+        DiffLineKind::Deletion => ("-", Color::Red),
+        DiffLineKind::Context => (" ", Color::White),
+    };
+    (prefix, Style::default().fg(colors.resolve(color)))
 }
 
 /// Geometry produced by [`compute_scroll_layout`].
@@ -581,42 +624,6 @@ fn compute_scroll_layout(content_area: Rect, content: &[Line<'_>]) -> ScrollLayo
         visible_height,
         max_scroll,
         max_h_scroll,
-    }
-}
-
-/// Determine file status and display path from a FileDiff.
-fn get_file_status_and_path(file: &crate::FileDiff) -> (FileStatus, String) {
-    use crate::DeltaStatus;
-
-    let status = match file.status {
-        DeltaStatus::Added => FileStatus::Added,
-        DeltaStatus::Deleted => FileStatus::Deleted,
-        DeltaStatus::Modified => FileStatus::Modified,
-        DeltaStatus::Renamed | DeltaStatus::Copied => FileStatus::Renamed,
-        DeltaStatus::Typechange => FileStatus::Modified,
-        _ => FileStatus::Modified,
-    };
-
-    (status, file.display_path())
-}
-
-/// Format file status as a single character indicator.
-fn format_file_status(status: FileStatus) -> &'static str {
-    match status {
-        FileStatus::Added => "A",
-        FileStatus::Modified => "M",
-        FileStatus::Deleted => "D",
-        FileStatus::Renamed => "R",
-    }
-}
-
-/// Get color for file status indicator.
-fn get_status_color(status: FileStatus) -> Color {
-    match status {
-        FileStatus::Added => Color::Green,
-        FileStatus::Modified => Color::Blue,
-        FileStatus::Deleted => Color::Red,
-        FileStatus::Renamed => Color::Cyan,
     }
 }
 
