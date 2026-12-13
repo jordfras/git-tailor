@@ -49,6 +49,9 @@ const AFTER_HELP: &str = "Tip: git-tailor uses your Git editor to edit commit me
 #[command(
     //name = "gt",
     version,
+    // A subcommand runs instead of everything else, so an argument before it
+    // would be dropped without a word.
+    args_conflicts_with_subcommands = true,
     help_template = "{name} {version}\n{about-with-newline}\n{usage-heading} {usage}\n\n{all-args}{after-help}",
     after_help = AFTER_HELP,
 )]
@@ -348,8 +351,6 @@ mod tests {
         assert!(Cli::try_parse_from(["gt", "completions", "--shell", "bash"]).is_ok());
     }
 
-    /// A subcommand runs instead of everything else, so an argument before it
-    /// would be dropped without a word.
     #[test]
     fn completions_refuses_arguments_before_it() {
         for args in [

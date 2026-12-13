@@ -6,6 +6,15 @@ The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
+## [Unreleased]
+
+### Fixed
+
+- `gt completions` refuses a flag or base branch given before it, such as
+  `gt --clean-journal completions`, instead of running alone and silently
+  ignoring it
+
+
 ## [4.0.0] - 2026-11-25
 
 ### Added
