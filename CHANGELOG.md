@@ -8,6 +8,12 @@ The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- `GT_REVERSE`, `GT_FULL`, `GT_NO_STASH` and `GT_NO_FSYNC` accept `1`/`0`,
+  `yes`/`no` and `on`/`off` as well as `true`/`false`, instead of refusing to
+  start on anything but the last two
+
 ### Fixed
 
 - `gt completions` refuses a flag or base branch given before it, such as

@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use clap::builder::BoolishValueParser;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::engine::ArgValueCandidates;
 
@@ -72,7 +73,7 @@ pub struct Cli {
     pub base: Option<String>,
 
     /// Display commits in reverse order (HEAD at top).
-    #[arg(short, long, env = "GT_REVERSE")]
+    #[arg(short, long, env = "GT_REVERSE", value_parser = BoolishValueParser::new())]
     pub reverse: bool,
 
     /// Never stash: refuse a dirty tree, and Staged or Unstaged folds while
@@ -86,7 +87,7 @@ pub struct Cli {
     ///
     /// Untracked files are left where they are either way. An operation that
     /// would check out over one is refused outright.
-    #[arg(long, env = "GT_NO_STASH")]
+    #[arg(long, env = "GT_NO_STASH", value_parser = BoolishValueParser::new())]
     pub no_stash: bool,
 
     /// Don't flush git objects and refs to disk as they are written.
@@ -95,7 +96,7 @@ pub struct Cli {
     /// at it, so a power cut cannot leave a branch or stash naming something that
     /// was never stored. That costs a few milliseconds per commit. The operation
     /// journal is flushed either way.
-    #[arg(long, env = "GT_NO_FSYNC")]
+    #[arg(long, env = "GT_NO_FSYNC", value_parser = BoolishValueParser::new())]
     pub no_fsync: bool,
 
     /// Show all hunk group columns without deduplication.
@@ -103,7 +104,7 @@ pub struct Cli {
     /// By default the hunk group matrix merges columns whose set of touching
     /// commits is identical, producing a compact view. With this flag every
     /// raw hunk group gets its own column.
-    #[arg(short = 'f', long, env = "GT_FULL")]
+    #[arg(short = 'f', long, env = "GT_FULL", value_parser = BoolishValueParser::new())]
     pub full: bool,
 
     /// Print the hunk group matrix to stdout and exit without launching the TUI.
