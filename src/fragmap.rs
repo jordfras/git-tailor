@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Fragmap: chunk clustering for visualizing commit relationships
-//
-// Uses span propagation to map all hunk positions to a common reference
-// frame (the final file version at HEAD), matching the algorithm from the
-// original fragmap tool. Without propagation, line numbers from different
-// commits refer to different file versions and cannot be compared directly.
+//! Fragmap: chunk clustering for visualizing commit relationships.
+//!
+//! Uses span propagation to map all hunk positions to a common reference
+//! frame (the final file version at HEAD), matching the algorithm from the
+//! original fragmap tool. Without propagation, line numbers from different
+//! commits refer to different file versions and cannot be compared directly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::{CommitDiff, Oid, VirtualOid};
+use crate::{CommitDiff, VirtualOid};
 
 mod assignment;
 mod attribution;
@@ -31,16 +31,17 @@ mod position;
 mod spg;
 pub use assignment::{
     FragmentAssignment, HunkAssignment, HunkFragment, HunkGroupAssignment, LineRange,
+    assign_hunk_groups,
 };
 pub use lineage::FileId;
 use lineage::FileLineages;
-pub use position::{ChangePos, CommitPos, HunkPos};
-use spg::{build_file_clusters, build_file_columns, build_target_columns, deduplicate_clusters};
+pub use position::{ChangePos, ClusterPos, CommitPos, HunkPos};
+use spg::{build_file_clusters, build_file_columns, deduplicate_clusters};
 
 /// Collect each file's hunks per commit.
 ///
 /// This is the shared grouping logic used by [`build_fragmap`],
-/// [`assign_hunk_groups`], and [`dump_per_file_spg_stats`].
+/// [`assign_hunk_groups`], and [`spg::dump_per_file_spg_stats`].
 fn collect_file_commits(
     commit_diffs: &[CommitDiff],
     lineages: &FileLineages,
@@ -105,29 +106,23 @@ struct HunkInfo {
 /// Kept for tests that operate on individual commits.
 #[cfg(test)]
 fn extract_spans(commit_diff: &CommitDiff) -> Vec<FileSpan> {
-    let mut spans = Vec::new();
-
-    for (file_idx, file) in commit_diff.files.iter().enumerate() {
-        let path = match &file.new_path {
-            Some(p) => p.clone(),
-            None => continue,
-        };
-
-        for hunk in &file.hunks {
-            if hunk.new_lines == 0 {
-                continue;
-            }
-
-            spans.push(FileSpan {
-                path: path.clone(),
-                file: FileId::numbered(file_idx),
-                start_line: hunk.new_start,
-                end_line: hunk.new_start + hunk.new_lines - 1,
-            });
-        }
-    }
-
-    spans
+    commit_diff
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(file_idx, file)| Some((file_idx, file.new_path.as_ref()?, file)))
+        .flat_map(|(file_idx, path, file)| {
+            file.hunks
+                .iter()
+                .filter(|hunk| hunk.new_lines > 0)
+                .map(move |hunk| FileSpan {
+                    path: path.clone(),
+                    file: FileId::numbered(file_idx),
+                    start_line: hunk.new_start,
+                    end_line: hunk.new_start + hunk.new_lines - 1,
+                })
+        })
+        .collect()
 }
 
 /// The kind of change a commit makes to a code region.
@@ -163,7 +158,7 @@ pub struct SpanCluster {
 /// The complete fragmap: commits, span clusters, and the matrix showing
 /// which commits touch which clusters.
 ///
-/// The matrix is commits × clusters, where matrix[commit_idx][cluster_idx]
+/// The matrix is commits × clusters, where `matrix[commit_idx][cluster_idx]`
 /// indicates how that commit touches that cluster.
 #[derive(Debug, Clone)]
 pub struct FragMap {
@@ -171,7 +166,7 @@ pub struct FragMap {
     pub commits: Vec<VirtualOid>,
     /// The span clusters (code regions touched by commits).
     pub clusters: Vec<SpanCluster>,
-    /// Matrix[commit_idx][cluster_idx] = TouchKind
+    /// `matrix[commit_idx][cluster_idx]` is how the commit touches the cluster.
     pub matrix: Vec<Vec<TouchKind>>,
 }
 
@@ -260,7 +255,7 @@ pub fn build_fragmap(
     }
 
     let commits: Vec<VirtualOid> = commit_diffs.iter().map(|d| d.commit.oid.clone()).collect();
-    let matrix = build_matrix(&commits, &clusters, commit_diffs, &lineages, progress)?;
+    let matrix = build_matrix(&clusters, commit_diffs, &lineages, progress)?;
     Some(FragMap {
         commits,
         clusters,
@@ -268,238 +263,56 @@ pub fn build_fragmap(
     })
 }
 
-/// Compute the hunk group assignment for splitting commit `commit_oid`.
-///
-/// Each hunk of `commit_oid` in `commit_diffs` is assigned — whole — to a
-/// group by its column and its exact relation set: the earlier commits whose
-/// output its removed lines rewrote and the later commits that reworked its
-/// added lines, computed by composing the line maps of the intermediate diffs
-/// (see the `attribution` module).
-///
-/// The column is what the matrix deduplicates on, the set of commits touching
-/// the cluster, so hunks in different columns never merge. Relation alone is
-/// not enough: a hunk that only adds lines rewrites nobody's output and so
-/// relates to nothing, and a commit made entirely of such hunks would collapse
-/// into one group and be refused however many columns it occupies.
-///
-/// Hunks are kept whole deliberately: 0-context hunks are separated by
-/// unchanged lines, so whole-hunk pieces are never adjacent and the resulting
-/// commits stay unrelated to each other in the matrix.  Slicing hunks into
-/// per-relation fragments — however exact — interleaves the pieces, and the
-/// clustering then relates them at every seam (verified empirically; the
-/// result is far noisier than the split it replaces).  The single exception
-/// is the rescue: when every hunk shares one relation set the split would be
-/// refused, so one hunk with more than one distinct per-line relation pattern
-/// has each of its fragments routed to its own group by that exact pattern —
-/// the minimal cutting needed to make the commit splittable at all.  (A
-/// prefix/suffix cut is not always enough: a hunk whose two ends both relate
-/// to the same commit around an unrelated middle needs the middle carved out
-/// specifically, not lumped into whichever end it is compared against.)
-///
-/// `progress` hears a [`FragMapProgress::ClusteringFile`] as each file the
-/// commit touches is clustered, and stops the assignment with [`Interrupted`]
-/// by returning `false`. Returns `Ok(None)` if `commit_oid` is not found in
-/// `commit_diffs`.
-pub fn assign_hunk_groups(
-    commit_diffs: &[CommitDiff],
-    commit_oid: &Oid,
-    progress: &mut impl FnMut(FragMapProgress) -> bool,
-) -> Result<Option<HunkGroupAssignment>, Interrupted> {
-    let Some(k) = commit_diffs
-        .iter()
-        .position(|d| d.commit.oid.as_oid() == Some(commit_oid))
-        .map(CommitPos)
-    else {
-        return Ok(None);
-    };
-
-    let lineages = FileLineages::new(commit_diffs);
-    let file_commits = collect_file_commits(commit_diffs, &lineages);
-
-    // Attribute every hunk, walking files alphabetically and hunks top to
-    // bottom so groups appear in a stable, positional order.
-    let mut attributed: Vec<(FileId, Vec<Vec<attribution::AttributedFragment>>)> = Vec::new();
-    for file in lineages.sorted(file_commits.keys().copied()) {
-        if let Some(per_hunk) = attribution::attribute_target_hunks(&file_commits[&file], k) {
-            attributed.push((file, per_hunk));
-        }
-    }
-
-    // A hunk's relation set is the union of its lines' relation sets.
-    let hunk_union = |fragments: &[attribution::AttributedFragment]| -> Vec<CommitPos> {
-        let mut union: Vec<CommitPos> = fragments
-            .iter()
-            .flat_map(|f| f.related.iter().copied())
-            .collect();
-        union.sort();
-        union.dedup();
-        union
-    };
-    // Rescue check: when every hunk has the same relation set the split would
-    // be refused, so pick ONE hunk with more than one distinct per-line
-    // relation pattern — its fragments are then routed individually below.
-    let distinct_unions: HashSet<Vec<CommitPos>> = attributed
-        .iter()
-        .flat_map(|(_, per_hunk)| per_hunk.iter().map(|fragments| hunk_union(fragments)))
-        .collect();
-    let mut cut_target: Option<(FileId, HunkPos)> = None;
-    if distinct_unions.len() < 2 {
-        'search: for &(file, ref per_hunk) in &attributed {
-            for (hunk, fragments) in per_hunk.iter().enumerate() {
-                let distinct_patterns: HashSet<&Vec<CommitPos>> =
-                    fragments.iter().map(|f| &f.related).collect();
-                if distinct_patterns.len() >= 2 {
-                    cut_target = Some((file, HunkPos(hunk)));
-                    break 'search;
-                }
-            }
-        }
-    }
-
-    // Which column each of K's hunks sits in.
-    //
-    // Hunks in different columns are separate pieces of the commit and must
-    // never merge, whatever their relation sets say. Relation alone cannot see
-    // this: a hunk that only inserts lines rewrites nobody's output, so every
-    // such hunk comes back relating to nothing and they collapse into a single
-    // group even when they are in different files entirely.
-    let mut column_of: HashMap<(FileId, HunkPos), Vec<VirtualOid>> = HashMap::new();
-    let files_total = attributed.len();
-    for (files_done, &(file, _)) in attributed.iter().enumerate() {
-        let mut poll = || {
-            progress(FragMapProgress::ClusteringFile {
-                files_done,
-                files_total,
-            })
-        };
-        let Some(columns) = build_target_columns(&file_commits[&file], commit_diffs, k, &mut poll)
-        else {
-            return Err(Interrupted);
-        };
-        let Some((_, k_hunks)) = file_commits[&file].iter().find(|(commit, _)| *commit == k) else {
-            continue;
-        };
-        // Each hunk is the graph node built from it, so its column is that
-        // node's. Matched by span, not overlap: a deletion's span is empty.
-        for (hunk_idx, hunk) in k_hunks.iter().enumerate() {
-            let span = spg::SpgSpan::from_new_hunk(hunk);
-            if let Some(column) = columns.iter().find(|column| column.span == span) {
-                column_of.insert((file, HunkPos(hunk_idx)), column.touching.clone());
-            }
-        }
-    }
-
-    // Group hunks by column and relation set — and the cut hunk's sides by
-    // relation set alone, since they are pieces of one hunk and what is
-    // separable there is bounded by the hunk, not by how many columns the
-    // pairings generate. Indexed in order of first appearance so the split
-    // pieces come out positionally.
-    type GroupKey = (Option<Vec<VirtualOid>>, Vec<CommitPos>);
-    let mut patterns: Vec<GroupKey> = Vec::new();
-    let group_of = |key: GroupKey, patterns: &mut Vec<GroupKey>| -> usize {
-        match patterns.iter().position(|p| *p == key) {
-            Some(group) => group,
-            None => {
-                patterns.push(key);
-                patterns.len() - 1
-            }
-        }
-    };
-
-    let mut by_file: HashMap<FileId, Vec<HunkAssignment>> = HashMap::new();
-    for &(file, ref per_hunk) in &attributed {
-        let entries: Vec<HunkAssignment> = per_hunk
-            .iter()
-            .enumerate()
-            .map(|(hunk_idx, fragments)| {
-                let hunk = HunkPos(hunk_idx);
-                if cut_target == Some((file, hunk)) {
-                    let assigned: Vec<FragmentAssignment> = fragments
-                        .iter()
-                        .map(|f| FragmentAssignment {
-                            fragment: f.fragment,
-                            group: group_of(
-                                (column_of.get(&(file, hunk)).cloned(), f.related.clone()),
-                                &mut patterns,
-                            ),
-                        })
-                        .collect();
-                    HunkAssignment::Fragmented {
-                        fragments: assigned,
-                    }
-                } else {
-                    HunkAssignment::Whole {
-                        group: group_of(
-                            (column_of.get(&(file, hunk)).cloned(), hunk_union(fragments)),
-                            &mut patterns,
-                        ),
-                    }
-                }
-            })
-            .collect();
-        by_file.insert(file, entries);
-    }
-
-    let by_change = (0..commit_diffs[k.0].files.len())
-        .map(|change| {
-            by_file
-                .get(&lineages.of(k, ChangePos(change)))
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect();
-
-    Ok(Some(HunkGroupAssignment {
-        group_count: patterns.len(),
-        by_change,
-    }))
-}
-
 impl FragMap {
+    /// Whether `commit` touches `cluster`; neither existing counts as not.
+    fn touches(&self, commit: CommitPos, cluster: ClusterPos) -> bool {
+        self.matrix
+            .get(commit.0)
+            .and_then(|row| row.get(cluster.0))
+            .is_some_and(|touch| *touch != TouchKind::None)
+    }
+
+    /// The nearest commit before `commit` that touches `cluster`.
+    fn earlier_touch(&self, commit: CommitPos, cluster: ClusterPos) -> Option<CommitPos> {
+        (0..commit.0)
+            .rev()
+            .map(CommitPos)
+            .find(|&i| self.touches(i, cluster))
+    }
+
     /// Find the single commit this commit can be squashed into, if any.
     ///
     /// Returns `Some(target_idx)` when every cluster the commit touches is
     /// squashable (no conflicting commits in between) and all clusters
     /// point to the same single earlier commit. Returns `None` otherwise.
-    pub fn squash_target(&self, commit_idx: usize) -> Option<usize> {
-        let mut target: Option<usize> = None;
-
-        for cluster_idx in 0..self.clusters.len() {
-            if self.matrix[commit_idx][cluster_idx] == TouchKind::None {
-                continue;
+    pub fn squash_target(&self, commit_idx: CommitPos) -> Option<CommitPos> {
+        let mut target = None;
+        let touched = (0..self.clusters.len()).map(ClusterPos);
+        for cluster_idx in touched.filter(|&c| self.touches(commit_idx, c)) {
+            let earlier = self.earlier_touch(commit_idx, cluster_idx)?;
+            if self.cluster_relation(earlier, commit_idx, cluster_idx) != SquashRelation::Squashable
+            {
+                return None;
             }
-
-            let earlier = (0..commit_idx)
-                .rev()
-                .find(|&i| self.matrix[i][cluster_idx] != TouchKind::None);
-
-            let earlier_idx = earlier?;
-
-            match self.cluster_relation(earlier_idx, commit_idx, cluster_idx) {
-                SquashRelation::Squashable => match target {
-                    None => target = Some(earlier_idx),
-                    Some(t) if t == earlier_idx => {}
-                    Some(_) => return None,
-                },
-                _ => return None,
+            if target.is_some_and(|t| t != earlier) {
+                return None;
             }
+            target = Some(earlier);
         }
-
         target
     }
 
     /// Check if a commit is fully squashable into a single other commit.
-    pub fn is_fully_squashable(&self, commit_idx: usize) -> bool {
+    pub fn is_fully_squashable(&self, commit_idx: CommitPos) -> bool {
         self.squash_target(commit_idx).is_some()
     }
 
     /// Check whether two commits both touch at least one common cluster.
-    pub fn shares_cluster_with(&self, a: usize, b: usize) -> bool {
-        if a == b {
-            return false;
-        }
-        (0..self.clusters.len())
-            .any(|c| self.matrix[a][c] != TouchKind::None && self.matrix[b][c] != TouchKind::None)
+    pub fn shares_cluster_with(&self, a: CommitPos, b: CommitPos) -> bool {
+        a != b
+            && (0..self.clusters.len())
+                .map(ClusterPos)
+                .any(|c| self.touches(a, c) && self.touches(b, c))
     }
 
     /// Determine the relationship between two commits for a specific cluster.
@@ -509,33 +322,21 @@ impl FragMap {
     /// `Conflicting` if both touch it with other commits in between.
     pub fn cluster_relation(
         &self,
-        earlier_commit_idx: usize,
-        later_commit_idx: usize,
-        cluster_idx: usize,
+        earlier_commit_idx: CommitPos,
+        later_commit_idx: CommitPos,
+        cluster_idx: ClusterPos,
     ) -> SquashRelation {
-        if earlier_commit_idx >= self.commits.len()
-            || later_commit_idx >= self.commits.len()
-            || cluster_idx >= self.clusters.len()
-        {
-            return SquashRelation::NoRelation;
-        }
-
         if earlier_commit_idx >= later_commit_idx {
             return SquashRelation::NoRelation;
         }
-
-        let earlier_touches = self.matrix[earlier_commit_idx][cluster_idx] != TouchKind::None;
-        let later_touches = self.matrix[later_commit_idx][cluster_idx] != TouchKind::None;
-
-        if !earlier_touches || !later_touches {
+        let both_touch = self.touches(earlier_commit_idx, cluster_idx)
+            && self.touches(later_commit_idx, cluster_idx);
+        if !both_touch {
             return SquashRelation::NoRelation;
         }
-
-        let between = &self.matrix[earlier_commit_idx + 1..later_commit_idx];
-        if between
-            .iter()
-            .any(|row| row[cluster_idx] != TouchKind::None)
-        {
+        let touched_between = (earlier_commit_idx.0 + 1..later_commit_idx.0)
+            .any(|i| self.touches(CommitPos(i), cluster_idx));
+        if touched_between {
             SquashRelation::Conflicting
         } else {
             SquashRelation::Squashable
@@ -548,12 +349,13 @@ impl FragMap {
     /// Returns `None` if there is no earlier touch in the cluster.
     /// Returns `Some(true)` when the entire commit is fully squashable into
     /// that specific earlier commit, `Some(false)` otherwise.
-    pub fn connector_squashable(&self, commit_idx: usize, cluster_idx: usize) -> Option<bool> {
-        let earlier = (0..commit_idx)
-            .rev()
-            .find(|&i| self.matrix[i][cluster_idx] != TouchKind::None)?;
-
-        Some(self.squash_target(commit_idx).is_some_and(|t| t == earlier))
+    pub fn connector_squashable(
+        &self,
+        commit_idx: CommitPos,
+        cluster_idx: ClusterPos,
+    ) -> Option<bool> {
+        let earlier = self.earlier_touch(commit_idx, cluster_idx)?;
+        Some(self.squash_target(commit_idx) == Some(earlier))
     }
 }
 
@@ -562,43 +364,40 @@ impl FragMap {
 /// For each (commit, cluster), determine if the commit touches the cluster
 /// and if so, classify the touch as Added/Modified/Deleted.
 fn build_matrix(
-    commits: &[VirtualOid],
     clusters: &[SpanCluster],
     commit_diffs: &[CommitDiff],
     lineages: &FileLineages,
     progress: &mut impl FnMut(FragMapProgress) -> bool,
 ) -> Option<Vec<Vec<TouchKind>>> {
-    let total = commits.len();
-    let mut matrix = vec![vec![TouchKind::None; clusters.len()]; total];
-
-    for (commit_idx, commit_oid) in commits.iter().enumerate() {
+    let total = commit_diffs.len();
+    let mut matrix = Vec::with_capacity(total);
+    for (commit_idx, commit_diff) in commit_diffs.iter().enumerate() {
         if !progress(FragMapProgress::BuildingMatrix {
             commits_done: commit_idx,
             commits_total: total,
         }) {
             return None;
         }
-        let commit_diff = &commit_diffs[commit_idx];
-
-        for (cluster_idx, cluster) in clusters.iter().enumerate() {
-            if cluster.commit_oids.contains(commit_oid) {
-                matrix[commit_idx][cluster_idx] =
-                    determine_touch_kind(commit_idx, commit_diff, cluster, lineages);
-            }
-        }
+        let row = clusters
+            .iter()
+            .map(|cluster| determine_touch_kind(commit_idx, commit_diff, cluster, lineages))
+            .collect();
+        matrix.push(row);
     }
-
     Some(matrix)
 }
 
 /// Determine how a commit touches a cluster (Added/Modified/Deleted), from
-/// the status of its change to the cluster's file.
+/// the status of its change to the cluster's file, or `None` if it does not.
 fn determine_touch_kind(
     commit_idx: usize,
     commit_diff: &CommitDiff,
     cluster: &SpanCluster,
     lineages: &FileLineages,
 ) -> TouchKind {
+    if !cluster.commit_oids.contains(&commit_diff.commit.oid) {
+        return TouchKind::None;
+    }
     for cluster_span in &cluster.spans {
         let change = (0..commit_diff.files.len()).find(|&change| {
             lineages.of(CommitPos(commit_idx), ChangePos(change)) == cluster_span.file
