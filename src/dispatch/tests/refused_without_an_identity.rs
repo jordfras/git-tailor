@@ -29,14 +29,6 @@ fn without_identity() -> MockRepo {
     }
 }
 
-/// A list loaded from the mock's HEAD, so only the identity can refuse.
-fn listed() -> AppState {
-    let mut app = AppState::default();
-    app.list.tip = Oid::from("a".repeat(40));
-    app.list.branch = "refs/heads/main".to_string();
-    app
-}
-
 fn assert_refused(repo: &MockRepo, app: &AppState) {
     assert_eq!(app.mode, AppMode::CommitList, "no editor, picker or dialog");
     assert_eq!(repo.autostash_save_calls.get(), 0, "nothing may be stashed");
@@ -47,14 +39,8 @@ fn assert_refused(repo: &MockRepo, app: &AppState) {
 #[test]
 fn drop_is_refused_before_stashing() {
     let mut repo = without_identity();
-    let mut app = listed();
-    handle_execute_drop(
-        &mut repo,
-        &mut app,
-        Oid::from("c".repeat(40)),
-        Oid::from("a".repeat(40)),
-    )
-    .unwrap();
+    let mut app = app_on_branch();
+    handle_execute_drop(&mut repo, &mut app, oid_repeating('c'), oid_repeating('a')).unwrap();
     assert_refused(&repo, &app);
 }
 
@@ -65,12 +51,12 @@ fn split_is_refused_before_counting_or_confirming() {
         count_per_file: SPLIT_CONFIRM_THRESHOLD + 1,
         ..without_identity()
     };
-    let mut app = listed();
+    let mut app = app_on_branch();
     handle_prepare_split(
         &mut repo,
         &mut app,
         SplitStrategy::PerFile,
-        Oid::from("c".repeat(40)),
+        oid_repeating('c'),
         &mut NoProgress,
     )
     .unwrap();
@@ -80,23 +66,23 @@ fn split_is_refused_before_counting_or_confirming() {
 #[test]
 fn split_out_files_is_refused_before_the_picker() {
     let mut repo = without_identity();
-    let mut app = listed();
-    handle_prepare_split_out_files(&mut repo, &mut app, Oid::from("c".repeat(40))).unwrap();
+    let mut app = app_on_branch();
+    handle_prepare_split_out_files(&mut repo, &mut app, oid_repeating('c')).unwrap();
     assert_refused(&repo, &app);
 }
 
 #[test]
 fn split_out_hunks_is_refused_before_the_picker() {
     let mut repo = without_identity();
-    let mut app = listed();
-    handle_prepare_split_out_hunks(&mut repo, &mut app, Oid::from("c".repeat(40)), 3).unwrap();
+    let mut app = app_on_branch();
+    handle_prepare_split_out_hunks(&mut repo, &mut app, oid_repeating('c'), 3).unwrap();
     assert_refused(&repo, &app);
 }
 
 #[test]
 fn autofixup_is_refused_before_its_dialog() {
     let mut repo = without_identity();
-    let mut app = listed();
+    let mut app = app_on_branch();
     handle_prepare_autofixup_confirm(&mut repo, &mut app).unwrap();
     assert_refused(&repo, &app);
 }
@@ -106,7 +92,7 @@ fn autofixup_is_refused_before_its_dialog() {
 #[test]
 fn refused_conflict_continue_reopens_the_dialog() {
     let repo = without_identity();
-    let mut app = listed();
+    let mut app = app_on_branch();
 
     let resumed = refuse_resume(&repo, &mut app, make_conflict_state());
 
@@ -122,7 +108,7 @@ fn refused_conflict_continue_reopens_the_dialog() {
 #[test]
 fn carry_conflict_continue_needs_no_identity() {
     let repo = without_identity();
-    let mut app = listed();
+    let mut app = app_on_branch();
     let state = ConflictState {
         resume: Resume::CarryRow(crate::mock_repo::mock_lifted_row()),
         ..make_conflict_state()
