@@ -25,6 +25,8 @@ The format is based on
 - A conflicting file counts as resolved once no line starts with `<<<<<<<` or
   `>>>>>>>`. A file that only mentions a marker inside a line no longer stays
   conflicted, and a leftover closing marker is no longer missed
+- A file stays conflicted when the merge tool exits successfully but leaves
+  conflict markers in it, instead of being staged with the markers
 
 
 ## [4.0.0] - 2026-11-25

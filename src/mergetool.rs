@@ -23,7 +23,8 @@
 //
 // We follow the same contract: write the three index stages to temp files,
 // substitute the variables in Rust and launch the tool directly, then stage
-// the resolved file. TUI suspend/restore is handled by the caller (main.rs).
+// the file if no conflict markers are left in it. TUI suspend/restore is
+// handled by the caller (main.rs).
 
 use crate::repo::GitRepo;
 use anyhow::{Context, Result};
@@ -212,10 +213,9 @@ fn run_tool_for_file(
         anyhow::bail!("merge tool exited with {status}");
     }
 
-    // Stage the resolved file so the index conflict entries (stage 1/2/3) are
-    // replaced with a normal stage-0 entry. This is what `git mergetool` does
-    // automatically and what makes `index.has_conflicts()` return false afterward.
-    repo.stage_file(file_path)
+    // Exiting 0 does not mean the tool resolved the file: one closed without
+    // saving may do so too.
+    repo.auto_stage_resolved_conflicts(&[file_path.to_path_buf()])
         .with_context(|| format!("failed to stage resolved file '{}'", file_path.display()))?;
 
     Ok(())

@@ -1087,8 +1087,8 @@ pub trait RepoWrite {
     ///
     /// Equivalent to `git add <path>`. Reads the file from the working directory,
     /// adds it to the index at stage 0 (which removes stages 1/2/3), and writes
-    /// the updated index to disk. Must be called after a merge tool resolves a
-    /// conflict so that subsequent `index.has_conflicts()` checks return false.
+    /// the updated index to disk, so that `index.has_conflicts()` no longer
+    /// counts the file.
     fn stage_file(&mut self, path: &Path) -> Result<()>;
 
     /// Auto-stage conflicting files whose working-tree content no longer
