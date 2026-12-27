@@ -415,6 +415,11 @@ fn autostash_conflict_continue_stays_on_an_untouched_binary_file() {
         AutostashContinue::StillUnresolved { .. }
     ));
     assert_eq!(stash_count(&gitdir), 1, "the stash must be kept");
+
+    // The dialog says the rewritten commits' version is the one on disk.
+    let undecided = git_repo.undecided_conflicts().unwrap();
+    assert_eq!(undecided[0].on_disk, git_tailor::repo::ConflictSide::Ours);
+    assert_eq!(read_workdir(&test, "f.bin"), "\0base");
 }
 
 #[test]

@@ -22,7 +22,9 @@ use git_tailor::repo::{Git2Repo, RepoWrite};
 use git_tailor::views::{self, palette::Colors};
 
 use crate::cli::Cli;
-use crate::dispatch::{LoopAction, PendingAutofixupSelection, dispatch_action};
+use crate::dispatch::{
+    LoopAction, PendingAutofixupSelection, dispatch_action, load_undecided_files,
+};
 #[cfg(unix)]
 use crate::external_tool::with_tui_suspended;
 use crate::loader::{OidBounds, load_with_progress, reload, resolve_oid_bounds};
@@ -154,6 +156,7 @@ impl Tui {
 
     fn event_loop(&mut self) -> Result<()> {
         loop {
+            load_undecided_files(&self.git_repo, &mut self.app);
             self.draw()?;
             let event = app::read_event()?;
             if self.handle(event)? == Flow::Quit {
@@ -264,6 +267,8 @@ impl Tui {
                 unsafe { libc::raise(libc::SIGTSTP) };
             },
         )?;
+        // The user may have worked on them in the shell meanwhile.
+        self.app.undecided_files = None;
         Ok(())
     }
 

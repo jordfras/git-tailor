@@ -19,7 +19,7 @@
 mod common;
 
 use common::prelude::*;
-use git_tailor::repo::ConflictState;
+use git_tailor::repo::{ConflictSide, ConflictState, UndecidedConflict, UnmarkedCause};
 
 /// Drop the middle of three versions of `a.bin`, `None` being its absence, into
 /// a conflict between the first and the last.
@@ -70,6 +70,38 @@ fn an_untouched_file_one_side_deleted_stays_conflicted() {
 }
 
 #[test]
+fn an_undecided_file_tells_why_and_whose_version_is_on_disk() {
+    for (versions, cause, on_disk, content) in [
+        (BINARY, UnmarkedCause::Binary, ConflictSide::Ours, "\0one"),
+        (
+            DELETED_BELOW,
+            UnmarkedCause::OneSided,
+            ConflictSide::Theirs,
+            "three\n",
+        ),
+        (
+            DELETED_ABOVE,
+            UnmarkedCause::OneSided,
+            ConflictSide::Ours,
+            "one\n",
+        ),
+    ] {
+        let (test, _) = conflict_over(versions);
+        let file = UndecidedConflict {
+            path: "a.bin".into(),
+            cause,
+            on_disk,
+        };
+        assert_eq!(test.git_repo().undecided_conflicts().unwrap(), [file]);
+        let workdir = test.repo.workdir().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(workdir.join("a.bin")).unwrap(),
+            content
+        );
+    }
+}
+
+#[test]
 fn changing_or_deleting_the_file_resolves_it() {
     for versions in [BINARY, DELETED_BELOW, DELETED_ABOVE] {
         let (test, state) = conflict_over(versions);
@@ -91,6 +123,28 @@ fn choosing_one_side_of_a_text_conflict_resolves_it() {
         test.write_file("a.bin", side);
         assert!(!still_conflicted(&test, &state), "{side:?}");
     }
+}
+
+#[test]
+fn keeping_an_untouched_file_finishes_the_operation_with_it() {
+    let (test, state) = conflict_over(BINARY);
+    let mut git_repo = test.git_repo();
+    git_repo
+        .keep_undecided_conflicts(&state.conflicting_files)
+        .unwrap();
+
+    assert_rebase_complete!(git_repo.rebase_continue(&state).unwrap());
+    assert_file_contents_at_head!(&test.repo, "a.bin", "\0one");
+}
+
+#[test]
+fn keeping_leaves_a_file_with_markers_conflicted() {
+    let (test, state) = conflict_over(TEXT);
+    let mut git_repo = test.git_repo();
+    git_repo
+        .keep_undecided_conflicts(&state.conflicting_files)
+        .unwrap();
+    assert_eq!(git_repo.read_conflicting_files(), state.conflicting_files);
 }
 
 /// The checkout converted the line endings, so the file on disk is not byte for
@@ -131,4 +185,12 @@ fn an_untouched_symlink_stays_conflicted() {
             .unwrap()
     );
     assert!(still_conflicted(&test, &state));
+
+    let mut git_repo = test.git_repo();
+    git_repo
+        .keep_undecided_conflicts(&state.conflicting_files)
+        .unwrap();
+    assert_rebase_complete!(git_repo.rebase_continue(&state).unwrap());
+    let tree = test.repo.head().unwrap().peel_to_tree().unwrap();
+    assert!(tree.get_name("link").is_some(), "kept, not deleted");
 }

@@ -1,6 +1,5 @@
 ---
 source: tests/tui_stash_conflict.rs
-assertion_line: 56
 expression: "harness.render(|frame|\n{\n    views::commit_list::render(&mut app, frame);\n    views::stash_conflict::render_stash_conflict(&mut app, frame);\n})"
 ---
 Buffer {
@@ -14,7 +13,7 @@ Buffer {
         "         │ Auto-stash conflict after drop                             │         ",
         "         │                                                            │         ",
         "         │ Your staged/unstaged changes conflict with the result.     │         ",
-        "         │ Resolve the markers below, then continue to keep them — or │         ",
+        "         │ Resolve the files below, then continue to keep them — or   │         ",
         "         │ abort to undo the whole operation and get your changes back│         ",
         "         │ unchanged.                                                 │         ",
         "         │                                                            │         ",

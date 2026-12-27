@@ -164,6 +164,10 @@ impl RepoRead for Git2Repo {
         conflict::read_conflicting_files(self)
     }
 
+    fn undecided_conflicts(&self) -> Result<Vec<crate::repo::UndecidedConflict>> {
+        conflict::undecided_conflicts(self)
+    }
+
     fn root_commit_oid(&self) -> Result<Oid> {
         let mut revwalk = self.inner.revwalk()?;
         revwalk.push_head()?;

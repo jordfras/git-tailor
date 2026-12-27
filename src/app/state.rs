@@ -16,7 +16,7 @@ use crate::{
     CommitDiff, CommitInfo, Oid, VirtualOid,
     app::SquashMode,
     fragmap::FragMap,
-    repo::{ConflictState, StashConflictState},
+    repo::{ConflictState, StashConflictState, UndecidedConflict},
     views::{palette::Colors, theme::Theme},
 };
 use bstr::BString;
@@ -130,6 +130,9 @@ pub struct AppState {
     /// retry can seed the editor with it rather than throwing it away and
     /// starting from the computed default again.
     pub resume_message: Option<BString>,
+    /// The conflicted files without markers, which the conflict dialog explains.
+    /// `None` until they are looked up for the dialog now open.
+    pub undecided_files: Option<Vec<UndecidedConflict>>,
     /// When true, the reference_oid commit is included in the commit list.
     /// Set when the user passes `--all` to browse the complete repository history.
     pub include_reference_oid: bool,
@@ -579,6 +582,7 @@ impl AppState {
         // resume — which sets it again on the line after.
         self.resume_failure = None;
         self.resume_message = None;
+        self.undecided_files = None;
         self.mode = mode;
         self.dialog.offset = 0;
     }
@@ -586,6 +590,7 @@ impl AppState {
     fn exit_dialog(&mut self) {
         self.resume_failure = None;
         self.resume_message = None;
+        self.undecided_files = None;
         // MoveSelect navigation can leave the selection as a scroll anchor
         // pointing past the last commit; clamp it so CommitList consumers
         // (footer, fragmap highlight) never index out of bounds.

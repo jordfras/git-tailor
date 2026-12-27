@@ -18,7 +18,7 @@
 //! semantics — but "continue" drops the stash instead of resuming a cherry-pick.
 
 use super::dialog::{
-    ConflictView, Dialog, DialogKind, TextRole, handle_dialog_scroll, inner_width,
+    ConflictView, Dialog, DialogKind, SideNames, TextRole, handle_dialog_scroll, inner_width,
     render_conflict_dialog,
 };
 use crate::app::{AppAction, AppMode, AppState, KeyCommand};
@@ -71,13 +71,17 @@ pub fn render_stash_conflict(app: &mut AppState, frame: &mut Frame) {
         )
         .wrapped(
             "Your staged/unstaged changes conflict with the result. Resolve the \
-             markers below, then continue to keep them — or abort to undo the \
+             files below, then continue to keep them — or abort to undo the \
              whole operation and get your changes back unchanged.",
             iw,
         );
 
     // Copy the bits the shared renderer needs so the immutable borrow of
     // `app.mode` (via `state`) ends before it takes `app` mutably.
+    let sides = SideNames {
+        ours: "the rewritten commits".to_string(),
+        theirs: "your uncommitted changes".to_string(),
+    };
     let files = state.conflicting_files.clone();
     let still_unresolved = state.still_unresolved;
     render_conflict_dialog(
@@ -86,6 +90,7 @@ pub fn render_stash_conflict(app: &mut AppState, frame: &mut Frame) {
         dialog,
         ConflictView {
             files: &files,
+            sides,
             still_unresolved,
             // Never: this dialog is the auto-stash's, not a resumed conflict's.
             resume_failed: false,

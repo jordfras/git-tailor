@@ -20,7 +20,7 @@ use common::TuiTestHarness;
 
 use git_tailor::{
     app::{AppMode, AppState},
-    repo::StashConflictState,
+    repo::{ConflictSide, StashConflictState, UndecidedConflict, UnmarkedCause},
     views,
 };
 
@@ -63,6 +63,36 @@ fn test_stash_conflict_dialog_still_unresolved_warning() {
 fn test_stash_conflict_dialog_narrow_terminal() {
     let mut harness = TuiTestHarness::new(40, 20);
     let mut app = make_app_in_stash_conflict(vec!["a/very/long/path/to/some/file.rs"], false);
+    insta::assert_debug_snapshot!(harness.render(|frame| {
+        views::commit_list::render(&mut app, frame);
+        views::stash_conflict::render_stash_conflict(&mut app, frame);
+    }));
+}
+
+#[test]
+fn test_stash_conflict_dialog_asks_about_files_without_markers() {
+    let mut harness = TuiTestHarness::typical();
+    let mut app = make_app_in_stash_conflict(vec!["src/main.rs", "logo.png"], true);
+    app.undecided_files = Some(vec![UndecidedConflict {
+        path: "logo.png".into(),
+        cause: UnmarkedCause::Binary,
+        on_disk: ConflictSide::Ours,
+    }]);
+    insta::assert_debug_snapshot!(harness.render(|frame| {
+        views::commit_list::render(&mut app, frame);
+        views::stash_conflict::render_stash_conflict(&mut app, frame);
+    }));
+}
+
+#[test]
+fn test_stash_conflict_dialog_explains_files_without_markers_at_once() {
+    let mut harness = TuiTestHarness::typical();
+    let mut app = make_app_in_stash_conflict(vec!["logo.png"], false);
+    app.undecided_files = Some(vec![UndecidedConflict {
+        path: "logo.png".into(),
+        cause: UnmarkedCause::Binary,
+        on_disk: ConflictSide::Ours,
+    }]);
     insta::assert_debug_snapshot!(harness.render(|frame| {
         views::commit_list::render(&mut app, frame);
         views::stash_conflict::render_stash_conflict(&mut app, frame);

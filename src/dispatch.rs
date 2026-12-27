@@ -45,6 +45,7 @@ use autofixup::{
     handle_execute_autofixup, handle_prepare_autofixup_confirm,
     handle_prepare_autofixup_edit_message,
 };
+pub(crate) use conflict::load_undecided_files;
 use conflict::{
     handle_autostash_abort, handle_autostash_continue, handle_rebase_abort, handle_rebase_continue,
     handle_run_conflict_tool, handle_run_stash_tool, run_editor_suspended, run_mergetool_suspended,

@@ -309,3 +309,56 @@ fn stash_tool_finished_refreshes_stash_dialog_keeping_the_label() {
             .contains("Editor finished")
     );
 }
+
+fn undecided_binary(path: &str) -> git_tailor::repo::UndecidedConflict {
+    git_tailor::repo::UndecidedConflict {
+        path: path.into(),
+        cause: git_tailor::repo::UnmarkedCause::Binary,
+        on_disk: git_tailor::repo::ConflictSide::Ours,
+    }
+}
+
+fn app_in_stash_conflict() -> AppState {
+    AppState {
+        mode: AppMode::StashConflict(Box::default()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_the_second_continue_keeps_files_without_markers() {
+    let undecided = vec![undecided_binary("a.bin")];
+    let mut repo = MockRepo {
+        undecided_files: undecided.clone(),
+        ..MockRepo::default()
+    };
+    let mut app = app_in_stash_conflict();
+
+    load_undecided_files(&repo, &mut app);
+    assert_eq!(app.undecided_files.as_ref(), Some(&undecided));
+
+    handle_autostash_continue(&mut repo, &mut app).unwrap();
+    load_undecided_files(&repo, &mut app);
+    assert!(matches!(&app.mode, AppMode::StashConflict(state) if state.still_unresolved));
+    assert_eq!(app.undecided_files.as_ref(), Some(&undecided));
+    assert_eq!(repo.undecided_files, undecided, "nothing kept unasked");
+
+    handle_autostash_continue(&mut repo, &mut app).unwrap();
+    assert!(matches!(app.mode, AppMode::CommitList));
+}
+
+/// The answer would otherwise cover a file the user has just been working on.
+#[test]
+fn running_a_tool_withdraws_the_question() {
+    let mut repo = MockRepo::default();
+    let mut app = app_in_stash_conflict();
+    if let AppMode::StashConflict(state) = &mut app.mode {
+        state.still_unresolved = true;
+    }
+    app.undecided_files = Some(vec![undecided_binary("a.bin")]);
+
+    handle_run_stash_tool(&mut repo, &mut app, "Editor", Ok(ToolRun::Finished));
+
+    assert!(app.undecided_files.is_none(), "to be looked up again");
+    assert!(matches!(&app.mode, AppMode::StashConflict(state) if !state.still_unresolved));
+}

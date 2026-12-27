@@ -436,6 +436,33 @@ pub struct StashConflictState {
     pub still_unresolved: bool,
 }
 
+/// A conflicted file that carries no markers and that nobody has touched since
+/// the conflict was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndecidedConflict {
+    pub path: PathBuf,
+    pub cause: UnmarkedCause,
+    /// The side whose version is in the working tree.
+    pub on_disk: ConflictSide,
+}
+
+/// Why a conflict could not be marked in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnmarkedCause {
+    Binary,
+    Symlink,
+    /// Only the side on disk has the file.
+    OneSided,
+}
+
+/// A side of a merge, as git names them: `Ours` is what is being built on, and
+/// `Theirs` the change being applied to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSide {
+    Ours,
+    Theirs,
+}
+
 /// Result of reapplying the auto-stash after an operation.
 #[derive(Debug)]
 pub enum AutostashRestore {
@@ -550,6 +577,13 @@ pub trait RepoRead {
     /// Return the list of paths that currently have conflict markers in the index
     /// (entries with stage > 0), sorted alphabetically and deduplicated.
     fn read_conflicting_files(&self) -> Vec<PathBuf>;
+
+    /// The conflicted files nobody has resolved although no marker says so.
+    ///
+    /// A binary file, a symlink, or a file one side deleted cannot be marked, so
+    /// the working tree gets one side whole. A file still in that state is
+    /// undecided; changing or deleting it resolves it.
+    fn undecided_conflicts(&self) -> Result<Vec<UndecidedConflict>>;
 
     /// Return the OID of the root (parentless) commit reachable from HEAD.
     ///
@@ -1098,8 +1132,14 @@ pub trait RepoWrite {
     /// built-in mergetool), the index still carries stage 1/2/3 entries.
     /// This method reads each file from disk and stages it if no line starts
     /// with `<<<<<<<` or `>>>>>>>`, so that `index.has_conflicts()` reflects
-    /// the actual resolution state.
+    /// the actual resolution state. Leaves out
+    /// [`undecided_conflicts`](RepoRead::undecided_conflicts).
     fn auto_stage_resolved_conflicts(&mut self, files: &[PathBuf]) -> Result<()>;
+
+    /// Stage those of `files` that are still
+    /// [undecided](RepoRead::undecided_conflicts), as the user chose to keep
+    /// them the way they are.
+    fn keep_undecided_conflicts(&mut self, files: &[PathBuf]) -> Result<()>;
 }
 
 /// A full repository handle: everything a caller can do, read and write. This is

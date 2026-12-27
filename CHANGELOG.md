@@ -30,6 +30,12 @@ The format is based on
 - Setting `merge.tool` to `vimdiff2`, `vimdiff3`, `nvimdiff` or `nvimdiff2`
   works. These are git's names for window layouts in Vim and Neovim, but `gt`
   tried to run them as programs, which do not exist
+- Continuing past a conflict that has no markers in the file (a binary file, a
+  symlink, or a file one side deleted) no longer accepts whichever side happens
+  to be in the working tree without asking. For uncommitted changes that also
+  dropped the stash holding the other side. The conflict dialog explains why
+  such a file has no markers and which version it holds, and pressing Enter a
+  second time keeps it
 
 
 ## [4.0.0] - 2026-11-25

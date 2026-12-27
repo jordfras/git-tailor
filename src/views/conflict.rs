@@ -15,7 +15,7 @@
 // Rebase conflict resolution dialog, shared by drop/squash/etc.
 
 use super::dialog::{
-    ConflictView, Dialog, DialogKind, TextRole, handle_dialog_scroll, inner_width,
+    ConflictView, Dialog, DialogKind, SideNames, TextRole, handle_dialog_scroll, inner_width,
     push_resume_failure, render_conflict_dialog,
 };
 use crate::app::{AppAction, AppMode, AppState, KeyCommand};
@@ -180,6 +180,10 @@ pub fn render_conflict(app: &mut AppState, frame: &mut Frame) {
     // Copy the bits the shared renderer needs so the immutable borrow of
     // `app.mode` (via `state`) ends before it takes `app` mutably.
     let title = format!("{label} Conflict");
+    let sides = SideNames {
+        ours: "the earlier commits".to_string(),
+        theirs: format!("commit {short_oid}"),
+    };
     let files = state.conflicting_files.clone();
     let still_unresolved = state.still_unresolved;
     render_conflict_dialog(
@@ -188,6 +192,7 @@ pub fn render_conflict(app: &mut AppState, frame: &mut Frame) {
         dialog,
         ConflictView {
             files: &files,
+            sides,
             still_unresolved,
             resume_failed: app.resume_failure.is_some(),
         },
@@ -212,7 +217,7 @@ fn render_carry_conflict(app: &mut AppState, frame: &mut Frame) {
 
     let other = lifted.source.other().label().to_lowercase();
     let note = format!(
-        "The {label_lower} itself is done. Your {other} could not be put back on top of what you resolved it to. Resolve the markers below, then continue to keep them — or abort to undo the whole {label_lower} and get your changes back unchanged."
+        "The {label_lower} itself is done. Your {other} could not be put back on top of what you resolved it to. Resolve the files below, then continue to keep them — or abort to undo the whole {label_lower} and get your changes back unchanged."
     );
     let dialog = Dialog::new(DialogKind::Danger, app.colors).heading(
         format!("Working-tree conflict after {label_lower}"),
@@ -234,12 +239,17 @@ fn render_carry_conflict(app: &mut AppState, frame: &mut Frame) {
     let files = state.conflicting_files.clone();
     let still_unresolved = state.still_unresolved;
     let title = format!("{label} Conflict");
+    let sides = SideNames {
+        ours: "the rewritten commits".to_string(),
+        theirs: format!("your {other}"),
+    };
     render_conflict_dialog(
         app,
         frame,
         dialog,
         ConflictView {
             files: &files,
+            sides,
             still_unresolved,
             resume_failed: app.resume_failure.is_some(),
         },
