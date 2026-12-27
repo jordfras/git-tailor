@@ -76,6 +76,27 @@ fn resolve_merge_tool_cmd_returns_builtin_for_kdiff3() {
     );
 }
 
+/// As git's own kdiff3 wrapper does: without `--auto`, kdiff3 opens its window
+/// even for conflicts it resolves by itself.
+#[test]
+fn builtin_kdiff3_resolves_what_it_can_and_labels_its_panes() {
+    let test = common::TestRepo::new();
+    test.set_config("merge.tool", "kdiff3");
+    test.set_config("mergetool.kdiff3.cmd", "");
+    let cmd = mergetool::resolve_merge_tool_cmd(&test.git_repo())
+        .unwrap()
+        .unwrap();
+
+    assert!(cmd.contains(" --auto "), "expected --auto: {cmd}");
+    for label in [
+        r#"--L1 "$MERGED (Base)""#,
+        r#"--L2 "$MERGED (Local)""#,
+        r#"--L3 "$MERGED (Remote)""#,
+    ] {
+        assert!(cmd.contains(label), "expected {label}: {cmd}");
+    }
+}
+
 #[test]
 fn resolve_merge_tool_cmd_returns_builtin_for_meld() {
     let test = common::TestRepo::new();
