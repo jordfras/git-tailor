@@ -162,7 +162,7 @@ Guidelines:
   Alternatives for users meanwhile: git-mediate and mergiraf (`mergiraf solve`)
   resolve trivial conflicts from the terminal, without asking. A built-in 3-way
   editor is out of scope: `nvimdiff3`/`vimdiff3` already cover the terminal.
-- [ ] T286 P2 bug - A conflict without markers is staged as resolved when nobody
+- [X] T286 P2 bug - A conflict without markers is staged as resolved when nobody
   resolved it. `auto_stage_resolved_conflicts` stages any file without marker
   lines, and a binary conflict never has any: pressing Continue, or closing the
   merge tool without saving, accepts whatever is in the working tree. Git asks
