@@ -1,0 +1,134 @@
+// Copyright 2026 Thomas Johannesson
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Conflicts libgit2 cannot mark in the file, so it writes one side whole.
+//! Nothing in the file says whether anyone has looked at it.
+
+#[allow(dead_code)]
+mod common;
+
+use common::prelude::*;
+use git_tailor::repo::ConflictState;
+
+/// Drop the middle of three versions of `a.bin`, `None` being its absence, into
+/// a conflict between the first and the last.
+fn conflict_over(versions: [Option<&str>; 3]) -> (common::TestRepo, ConflictState) {
+    let test = common::TestRepo::new();
+    test.commit_file("keep.txt", "keep\n", "root");
+    let [_, to_drop, head] = versions.map(|version| match version {
+        Some(content) => test.commit_file("a.bin", content, "write a.bin"),
+        None if test.repo.workdir().unwrap().join("a.bin").exists() => {
+            test.delete_file("a.bin", "delete a.bin")
+        }
+        None => test.commit("without a.bin"),
+    });
+    let state = expect_rebase_conflict!(
+        test.git_repo()
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    );
+    (test, state)
+}
+
+const BINARY: [Option<&str>; 3] = [Some("\0one"), Some("\0two"), Some("\0three")];
+const DELETED_BELOW: [Option<&str>; 3] = [None, Some("two\n"), Some("three\n")];
+const DELETED_ABOVE: [Option<&str>; 3] = [Some("one\n"), Some("two\n"), None];
+const TEXT: [Option<&str>; 3] = [Some("one\n"), Some("two\n"), Some("three\n")];
+
+/// Whether `a.bin` is still conflicted once the resolved files are staged.
+fn still_conflicted(test: &common::TestRepo, state: &ConflictState) -> bool {
+    let mut git_repo = test.git_repo();
+    git_repo
+        .auto_stage_resolved_conflicts(&state.conflicting_files)
+        .unwrap();
+    !git_repo.read_conflicting_files().is_empty()
+}
+
+#[test]
+fn an_untouched_binary_file_stays_conflicted() {
+    let (test, state) = conflict_over(BINARY);
+    assert!(still_conflicted(&test, &state));
+}
+
+#[test]
+fn an_untouched_file_one_side_deleted_stays_conflicted() {
+    for versions in [DELETED_BELOW, DELETED_ABOVE] {
+        let (test, state) = conflict_over(versions);
+        assert!(still_conflicted(&test, &state), "{versions:?}");
+    }
+}
+
+#[test]
+fn changing_or_deleting_the_file_resolves_it() {
+    for versions in [BINARY, DELETED_BELOW, DELETED_ABOVE] {
+        let (test, state) = conflict_over(versions);
+        test.write_file("a.bin", "\0merged");
+        assert!(!still_conflicted(&test, &state), "changed: {versions:?}");
+
+        let (test, state) = conflict_over(versions);
+        std::fs::remove_file(test.repo.workdir().unwrap().join("a.bin")).unwrap();
+        assert!(!still_conflicted(&test, &state), "deleted: {versions:?}");
+    }
+}
+
+/// A text conflict does get markers, so a file without them was edited, even
+/// when it now matches one of the sides.
+#[test]
+fn choosing_one_side_of_a_text_conflict_resolves_it() {
+    for side in ["one\n", "three\n"] {
+        let (test, state) = conflict_over(TEXT);
+        test.write_file("a.bin", side);
+        assert!(!still_conflicted(&test, &state), "{side:?}");
+    }
+}
+
+/// The checkout converted the line endings, so the file on disk is not byte for
+/// byte the side it came from.
+#[test]
+fn an_untouched_file_stays_conflicted_under_autocrlf() {
+    let test = common::TestRepo::new();
+    test.set_config("core.autocrlf", "true");
+    test.commit_file("a.txt", "one\n", "base");
+    let to_drop = test.commit_file("a.txt", "two\n", "two");
+    let head = test.delete_file("a.txt", "delete");
+    let state = expect_rebase_conflict!(
+        test.git_repo()
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(test.repo.workdir().unwrap().join("a.txt")).unwrap(),
+        b"one\r\n"
+    );
+    assert!(still_conflicted(&test, &state));
+}
+
+/// Dangling, as a link into a build directory may well be.
+#[test]
+#[cfg(unix)]
+fn an_untouched_symlink_stays_conflicted() {
+    let test = common::TestRepo::new();
+    let link = test.repo.workdir().unwrap().join("link");
+    let [_, to_drop, head] = ["one", "two", "three"].map(|target| {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        test.commit_path("link", target)
+    });
+    let state = expect_rebase_conflict!(
+        test.git_repo()
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    );
+    assert!(still_conflicted(&test, &state));
+}
