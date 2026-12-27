@@ -162,3 +162,27 @@ Guidelines:
   Alternatives for users meanwhile: git-mediate and mergiraf (`mergiraf solve`)
   resolve trivial conflicts from the terminal, without asking. A built-in 3-way
   editor is out of scope: `nvimdiff3`/`vimdiff3` already cover the terminal.
+- [ ] T286 P2 bug - A conflict without markers is staged as resolved when nobody
+  resolved it. `auto_stage_resolved_conflicts` stages any file without marker
+  lines, and a binary conflict never has any: pressing Continue, or closing the
+  merge tool without saving, accepts whatever is in the working tree. Git asks
+  "Was the merge successful?" when a tool whose exit code it does not trust
+  leaves the file unchanged. Find out which conflicts have no markers (binary,
+  modify/delete, others?) and require a sign that the user chose: the file
+  changed since the conflict was written, or an explicit confirmation. Must cover
+  Continue as well as the merge tool.
+- [ ] T287 P3 bug - A non-zero exit from the merge tool is always a failure, and
+  the remaining files are not opened. Git ignores the exit code of tools it does
+  not trust (`meld`, `opendiff`) and checks whether `$MERGED` changed instead.
+  Do the same for those, honor `mergetool.<name>.trustExitCode`, and consider
+  going on to the next file after a failure.
+- [ ] T288 P3 bug - `opendiff` may return while FileMerge is still open, and the
+  temp files it shows are then deleted. Git runs it as `opendiff ... | cat`,
+  presumably to wait for the window to close. Confirm on a Mac first. We launch
+  tools without a shell, so capture stdout through a pipe instead of `| cat`.
+  (Flags: HUMAN INPUT)
+- [ ] T289 P3 feat - Start `meld` from the base version, as git does:
+  `meld --output=$MERGED $LOCAL $BASE $REMOTE`. Today the middle pane is the file
+  with the conflict markers in it, which git does only for versions of meld
+  without `--output`. Git's `--auto-merge` is opt-in
+  (`mergetool.meld.useAutoMerge`); leave it out by default.
