@@ -586,3 +586,19 @@ fn wrap_text_indent(text: &str, width: usize) -> Vec<String> {
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_indented_text_wraps_within_the_width() {
+        assert_eq!(
+            wrap_text_indent("  aaa bbb ccc ddd", 10),
+            ["  aaa bbb", "  ccc ddd"]
+        );
+        for line in wrap_text_indent("   one two three four five six", 11) {
+            assert!(line.len() <= 11, "{line:?}");
+        }
+    }
+}
