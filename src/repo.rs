@@ -1096,8 +1096,8 @@ pub trait RepoWrite {
     ///
     /// When a user resolves conflicts in an external editor (instead of the
     /// built-in mergetool), the index still carries stage 1/2/3 entries.
-    /// This method reads each file from disk and stages it if the standard
-    /// `<<<<<<<` marker is absent, so that `index.has_conflicts()` reflects
+    /// This method reads each file from disk and stages it if no line starts
+    /// with `<<<<<<<` or `>>>>>>>`, so that `index.has_conflicts()` reflects
     /// the actual resolution state.
     fn auto_stage_resolved_conflicts(&mut self, files: &[PathBuf]) -> Result<()>;
 }

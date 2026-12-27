@@ -22,6 +22,9 @@ The format is based on
 - The built-in `kdiff3` merge tool resolves what it can on its own and opens its
   window only for the conflicts that are left, as under `git mergetool`. Its
   panes are titled Base, Local and Remote
+- A conflicting file counts as resolved once no line starts with `<<<<<<<` or
+  `>>>>>>>`. A file that only mentions a marker inside a line no longer stays
+  conflicted, and a leftover closing marker is no longer missed
 
 
 ## [4.0.0] - 2026-11-25
