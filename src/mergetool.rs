@@ -59,10 +59,11 @@ pub fn resolve_merge_tool_cmd(repo: &impl GitRepo) -> Result<Option<String>> {
 /// Shell command for well-known built-in merge tools.
 fn builtin_cmd(name: &str) -> Option<String> {
     match name {
-        // vimdiff / nvimdiff family — two-way diff with MERGED as output
-        "vimdiff" | "vimdiff2" => Some(format!("{name} -d $LOCAL $MERGED $REMOTE")),
-        "vimdiff3" => Some(format!("{name} -d $LOCAL $BASE $REMOTE $MERGED")),
-        "nvimdiff" | "nvimdiff2" => Some(format!("{name} -d $LOCAL $MERGED $REMOTE")),
+        // `vimdiff2` and the like are names git gives to window layouts. The
+        // program is Vim or Neovim, and the files passed to it make the layout.
+        "vimdiff" | "vimdiff2" => Some("vimdiff -d $LOCAL $MERGED $REMOTE".to_string()),
+        "vimdiff3" => Some("vimdiff -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
+        "nvimdiff" | "nvimdiff2" => Some("nvim -d $LOCAL $MERGED $REMOTE".to_string()),
         "nvimdiff3" => Some("nvim -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
         "meld" => Some("meld $LOCAL $MERGED $REMOTE".to_string()),
         "kdiff3" => Some(
