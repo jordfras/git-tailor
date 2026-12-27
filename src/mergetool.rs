@@ -65,7 +65,8 @@ fn builtin_cmd(name: &str) -> Option<String> {
         "nvimdiff3" => Some("nvim -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
         "meld" => Some("meld $LOCAL $MERGED $REMOTE".to_string()),
         "kdiff3" => Some(
-            "kdiff3 --L1 $MERGED --L2 $LOCAL --L3 $REMOTE -o $MERGED $BASE $LOCAL $REMOTE"
+            "kdiff3 --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" \
+             --L3 \"$MERGED (Remote)\" -o $MERGED $BASE $LOCAL $REMOTE"
                 .to_string(),
         ),
         "opendiff" => Some("opendiff $LOCAL $REMOTE -ancestor $BASE -merge $MERGED".to_string()),

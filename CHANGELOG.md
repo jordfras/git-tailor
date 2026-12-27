@@ -19,6 +19,9 @@ The format is based on
 - `gt completions` refuses a flag or base branch given before it, such as
   `gt --clean-journal completions`, instead of running alone and silently
   ignoring it
+- The built-in `kdiff3` merge tool resolves what it can on its own and opens its
+  window only for the conflicts that are left, as under `git mergetool`. Its
+  panes are titled Base, Local and Remote
 
 
 ## [4.0.0] - 2026-11-25
