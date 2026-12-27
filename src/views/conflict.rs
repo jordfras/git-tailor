@@ -86,6 +86,8 @@ pub fn handle_conflict_key(action: KeyCommand, app: &mut AppState) -> AppAction 
     }
 }
 
+const PREFERRED_WIDTH: u16 = 62;
+
 /// Render the conflict resolution dialog as a centered overlay.
 ///
 /// Used by any operation (drop, squash, etc.) that may hit a merge conflict
@@ -111,51 +113,12 @@ pub fn render_conflict(app: &mut AppState, frame: &mut Frame) {
         .map(|c| c.summary.as_str())
         .unwrap_or("");
 
-    const PREFERRED_WIDTH: u16 = 62;
     let iw = inner_width(PREFERRED_WIDTH, frame.area().width);
 
     let remaining = state.remaining_oids().len();
 
-    // A carry conflict is not a commit conflicting: the rewrite is already
-    // written, and what is left is the other row with nowhere to land. Naming a
-    // commit here would point at the wrong thing entirely.
-    if let Resume::CarryRow(lifted) = &state.resume {
-        let other = lifted.source.other().label().to_lowercase();
-        let note = format!(
-            "The {label_lower} itself is done. Your {other} could not be put back on top of what you resolved it to. Resolve the markers below, then continue to keep them — or abort to undo the whole {label_lower} and get your changes back unchanged."
-        );
-        let dialog = Dialog::new(DialogKind::Danger, app.colors).heading(
-            format!("Working-tree conflict after {label_lower}"),
-            TextRole::Danger,
-        );
-        // The operation's own prose describes a conflict waiting to be
-        // resolved. After a failed resume the markers are already gone and the
-        // note above supersedes it — and dropping it keeps the instructions
-        // that say how to get out on screen rather than below the fold.
-        let left = format!(
-            "The {label_lower} itself is done and your {other} are still set aside. Clear what is named above, then press Enter to try again — or press Esc to unwind the whole {label_lower} and get your changes back unchanged."
-        );
-        let dialog = push_resume_failure(dialog, app, iw, &left, state);
-        let dialog = if app.resume_failure.is_some() {
-            dialog
-        } else {
-            dialog.wrapped(&note, iw)
-        };
-        let files = state.conflicting_files.clone();
-        let still_unresolved = state.still_unresolved;
-        let title = format!("{label} Conflict");
-        render_conflict_dialog(
-            app,
-            frame,
-            dialog,
-            ConflictView {
-                files: &files,
-                still_unresolved,
-                resume_failed: app.resume_failure.is_some(),
-            },
-            PREFERRED_WIDTH,
-            &title,
-        );
+    if matches!(state.resume, Resume::CarryRow(_)) {
+        render_carry_conflict(app, frame);
         return;
     }
 
@@ -219,6 +182,58 @@ pub fn render_conflict(app: &mut AppState, frame: &mut Frame) {
     let title = format!("{label} Conflict");
     let files = state.conflicting_files.clone();
     let still_unresolved = state.still_unresolved;
+    render_conflict_dialog(
+        app,
+        frame,
+        dialog,
+        ConflictView {
+            files: &files,
+            still_unresolved,
+            resume_failed: app.resume_failure.is_some(),
+        },
+        PREFERRED_WIDTH,
+        &title,
+    );
+}
+
+/// A carry conflict is not a commit conflicting: the rewrite is already
+/// written, and what is left is the other row with nowhere to land. Naming a
+/// commit here would point at the wrong thing entirely.
+fn render_carry_conflict(app: &mut AppState, frame: &mut Frame) {
+    let AppMode::RebaseConflict(state) = &app.mode else {
+        return;
+    };
+    let Resume::CarryRow(lifted) = &state.resume else {
+        return;
+    };
+    let label = &state.operation_label;
+    let label_lower = label.to_lowercase();
+    let iw = inner_width(PREFERRED_WIDTH, frame.area().width);
+
+    let other = lifted.source.other().label().to_lowercase();
+    let note = format!(
+        "The {label_lower} itself is done. Your {other} could not be put back on top of what you resolved it to. Resolve the markers below, then continue to keep them — or abort to undo the whole {label_lower} and get your changes back unchanged."
+    );
+    let dialog = Dialog::new(DialogKind::Danger, app.colors).heading(
+        format!("Working-tree conflict after {label_lower}"),
+        TextRole::Danger,
+    );
+    // The operation's own prose describes a conflict waiting to be
+    // resolved. After a failed resume the markers are already gone and the
+    // note above supersedes it — and dropping it keeps the instructions
+    // that say how to get out on screen rather than below the fold.
+    let left = format!(
+        "The {label_lower} itself is done and your {other} are still set aside. Clear what is named above, then press Enter to try again — or press Esc to unwind the whole {label_lower} and get your changes back unchanged."
+    );
+    let dialog = push_resume_failure(dialog, app, iw, &left, state);
+    let dialog = if app.resume_failure.is_some() {
+        dialog
+    } else {
+        dialog.wrapped(&note, iw)
+    };
+    let files = state.conflicting_files.clone();
+    let still_unresolved = state.still_unresolved;
+    let title = format!("{label} Conflict");
     render_conflict_dialog(
         app,
         frame,
