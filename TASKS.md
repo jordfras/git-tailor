@@ -110,7 +110,7 @@ Guidelines:
   extension or `[-]` WON'T DO with the evidence.
 
 ## Conflict Resolution
-- [ ] T284 P2 bug - The built-in kdiff3 merge command lacks `--auto`, so kdiff3
+- [X] T284 P2 bug - The built-in kdiff3 merge command lacks `--auto`, so kdiff3
   opens its window even for conflicts it resolves on its own. Git's wrapper
   (`mergetools/kdiff3`) passes it: kdiff3 then resolves what it can, saves and
   exits without a window. Checked with `kdiff3 --auto` run headless: it resolves
