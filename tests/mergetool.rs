@@ -76,6 +76,28 @@ fn resolve_merge_tool_cmd_returns_builtin_for_kdiff3() {
     );
 }
 
+/// The numbered variants are git's names for window layouts, and Neovim
+/// installs no `nvimdiff`.
+#[test]
+fn builtin_vimdiff_variants_run_a_program_that_exists() {
+    let test = common::TestRepo::new();
+    for (tool, program) in [
+        ("vimdiff", "vimdiff"),
+        ("vimdiff2", "vimdiff"),
+        ("vimdiff3", "vimdiff"),
+        ("nvimdiff", "nvim"),
+        ("nvimdiff2", "nvim"),
+        ("nvimdiff3", "nvim"),
+    ] {
+        test.set_config("merge.tool", tool);
+        test.set_config(&format!("mergetool.{tool}.cmd"), "");
+        let cmd = mergetool::resolve_merge_tool_cmd(&test.git_repo())
+            .unwrap()
+            .unwrap();
+        assert_eq!(cmd.split(' ').next(), Some(program), "{tool}: {cmd}");
+    }
+}
+
 /// As git's own kdiff3 wrapper does: without `--auto`, kdiff3 opens its window
 /// even for conflicts it resolves by itself.
 #[test]
