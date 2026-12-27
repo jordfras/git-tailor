@@ -273,6 +273,21 @@ fn run_for_all_files_stages_file_and_clears_conflict() {
     assert_rebase_complete!(outcome);
 }
 
+/// A tool can exit 0 without having resolved anything, as when it is closed
+/// without saving.
+#[test]
+fn run_for_all_files_leaves_a_file_conflicted_while_markers_remain() {
+    let test = common::TestRepo::new();
+    let state = test.make_drop_conflict();
+    let mut git_repo = test.git_repo();
+    let workdir = git_repo.workdir().unwrap();
+
+    mergetool::run_for_all_files("true", &workdir, &mut git_repo, &state.conflicting_files)
+        .expect("run_for_all_files should succeed");
+
+    assert_eq!(git_repo.read_conflicting_files(), state.conflicting_files);
+}
+
 /// A conflicting path that is not valid UTF-8 must still reach the external
 /// merge tool with real BASE/LOCAL/REMOTE content. `read_index_stage` used to
 /// be looked up through a lossy `to_string_lossy()` rendering of the path,
