@@ -91,3 +91,30 @@ fn auto_stage_does_not_stage_file_with_conflict_markers() {
         "conflict entries should still be present when markers remain"
     );
 }
+
+/// Drop a commit into a conflict on `a.txt`, save `content` there, auto-stage,
+/// and tell whether the file is still conflicted.
+fn still_conflicted_after_saving(content: &str) -> bool {
+    let test = common::TestRepo::new();
+    let state = test.make_drop_conflict();
+    let path = &state.conflicting_files[0];
+    test.write_file(path, content);
+
+    let mut git_repo = test.git_repo();
+    git_repo
+        .auto_stage_resolved_conflicts(&state.conflicting_files)
+        .unwrap();
+    git_repo.read_conflicting_files().contains(path)
+}
+
+#[test]
+fn auto_stage_stages_a_file_that_mentions_a_marker_inside_a_line() {
+    assert!(!still_conflicted_after_saving(
+        "let marker = \"<<<<<<<\";\nlet end = \">>>>>>>\";\n"
+    ));
+}
+
+#[test]
+fn auto_stage_leaves_a_file_with_only_the_closing_marker_left() {
+    assert!(still_conflicted_after_saving("line1\n>>>>>>> theirs\n"));
+}

@@ -76,6 +76,49 @@ fn resolve_merge_tool_cmd_returns_builtin_for_kdiff3() {
     );
 }
 
+/// The numbered variants are git's names for window layouts, and Neovim
+/// installs no `nvimdiff`.
+#[test]
+fn builtin_vimdiff_variants_run_a_program_that_exists() {
+    let test = common::TestRepo::new();
+    for (tool, program) in [
+        ("vimdiff", "vimdiff"),
+        ("vimdiff2", "vimdiff"),
+        ("vimdiff3", "vimdiff"),
+        ("nvimdiff", "nvim"),
+        ("nvimdiff2", "nvim"),
+        ("nvimdiff3", "nvim"),
+    ] {
+        test.set_config("merge.tool", tool);
+        test.set_config(&format!("mergetool.{tool}.cmd"), "");
+        let cmd = mergetool::resolve_merge_tool_cmd(&test.git_repo())
+            .unwrap()
+            .unwrap();
+        assert_eq!(cmd.split(' ').next(), Some(program), "{tool}: {cmd}");
+    }
+}
+
+/// As git's own kdiff3 wrapper does: without `--auto`, kdiff3 opens its window
+/// even for conflicts it resolves by itself.
+#[test]
+fn builtin_kdiff3_resolves_what_it_can_and_labels_its_panes() {
+    let test = common::TestRepo::new();
+    test.set_config("merge.tool", "kdiff3");
+    test.set_config("mergetool.kdiff3.cmd", "");
+    let cmd = mergetool::resolve_merge_tool_cmd(&test.git_repo())
+        .unwrap()
+        .unwrap();
+
+    assert!(cmd.contains(" --auto "), "expected --auto: {cmd}");
+    for label in [
+        r#"--L1 "$MERGED (Base)""#,
+        r#"--L2 "$MERGED (Local)""#,
+        r#"--L3 "$MERGED (Remote)""#,
+    ] {
+        assert!(cmd.contains(label), "expected {label}: {cmd}");
+    }
+}
+
 #[test]
 fn resolve_merge_tool_cmd_returns_builtin_for_meld() {
     let test = common::TestRepo::new();
@@ -250,6 +293,21 @@ fn run_for_all_files_stages_file_and_clears_conflict() {
     };
     let outcome = git_repo.rebase_continue(&refreshed_state).unwrap();
     assert_rebase_complete!(outcome);
+}
+
+/// A tool can exit 0 without having resolved anything, as when it is closed
+/// without saving.
+#[test]
+fn run_for_all_files_leaves_a_file_conflicted_while_markers_remain() {
+    let test = common::TestRepo::new();
+    let state = test.make_drop_conflict();
+    let mut git_repo = test.git_repo();
+    let workdir = git_repo.workdir().unwrap();
+
+    mergetool::run_for_all_files("true", &workdir, &mut git_repo, &state.conflicting_files)
+        .expect("run_for_all_files should succeed");
+
+    assert_eq!(git_repo.read_conflicting_files(), state.conflicting_files);
 }
 
 /// A conflicting path that is not valid UTF-8 must still reach the external

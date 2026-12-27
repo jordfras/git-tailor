@@ -224,11 +224,19 @@ pub(super) fn auto_stage_resolved_conflicts(repo: &mut Git2Repo, files: &[PathBu
         }
         let content = std::fs::read(&full_path)
             .with_context(|| format!("failed to read '{}' from working tree", path.display()))?;
-        if !content.windows(b"<<<<<<<".len()).any(|w| w == b"<<<<<<<") {
+        if !has_conflict_markers(&content) {
             repo.stage_file(path)?;
         }
     }
     Ok(())
+}
+
+/// Whether a line opens or closes a conflict. Only at the start of a line: a
+/// file may mention a marker, in a string or in prose, and still be resolved.
+fn has_conflict_markers(content: &[u8]) -> bool {
+    content
+        .split(|&byte| byte == b'\n')
+        .any(|line| line.starts_with(b"<<<<<<<") || line.starts_with(b">>>>>>>"))
 }
 
 /// Read the on-disk index and return paths with conflict (non-zero) stages.

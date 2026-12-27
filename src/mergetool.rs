@@ -23,7 +23,8 @@
 //
 // We follow the same contract: write the three index stages to temp files,
 // substitute the variables in Rust and launch the tool directly, then stage
-// the resolved file. TUI suspend/restore is handled by the caller (main.rs).
+// the file if no conflict markers are left in it. TUI suspend/restore is
+// handled by the caller (main.rs).
 
 use crate::repo::GitRepo;
 use anyhow::{Context, Result};
@@ -58,14 +59,16 @@ pub fn resolve_merge_tool_cmd(repo: &impl GitRepo) -> Result<Option<String>> {
 /// Shell command for well-known built-in merge tools.
 fn builtin_cmd(name: &str) -> Option<String> {
     match name {
-        // vimdiff / nvimdiff family — two-way diff with MERGED as output
-        "vimdiff" | "vimdiff2" => Some(format!("{name} -d $LOCAL $MERGED $REMOTE")),
-        "vimdiff3" => Some(format!("{name} -d $LOCAL $BASE $REMOTE $MERGED")),
-        "nvimdiff" | "nvimdiff2" => Some(format!("{name} -d $LOCAL $MERGED $REMOTE")),
+        // `vimdiff2` and the like are names git gives to window layouts. The
+        // program is Vim or Neovim, and the files passed to it make the layout.
+        "vimdiff" | "vimdiff2" => Some("vimdiff -d $LOCAL $MERGED $REMOTE".to_string()),
+        "vimdiff3" => Some("vimdiff -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
+        "nvimdiff" | "nvimdiff2" => Some("nvim -d $LOCAL $MERGED $REMOTE".to_string()),
         "nvimdiff3" => Some("nvim -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
         "meld" => Some("meld $LOCAL $MERGED $REMOTE".to_string()),
         "kdiff3" => Some(
-            "kdiff3 --L1 $MERGED --L2 $LOCAL --L3 $REMOTE -o $MERGED $BASE $LOCAL $REMOTE"
+            "kdiff3 --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" \
+             --L3 \"$MERGED (Remote)\" -o $MERGED $BASE $LOCAL $REMOTE"
                 .to_string(),
         ),
         "opendiff" => Some("opendiff $LOCAL $REMOTE -ancestor $BASE -merge $MERGED".to_string()),
@@ -211,10 +214,9 @@ fn run_tool_for_file(
         anyhow::bail!("merge tool exited with {status}");
     }
 
-    // Stage the resolved file so the index conflict entries (stage 1/2/3) are
-    // replaced with a normal stage-0 entry. This is what `git mergetool` does
-    // automatically and what makes `index.has_conflicts()` return false afterward.
-    repo.stage_file(file_path)
+    // Exiting 0 does not mean the tool resolved the file: one closed without
+    // saving may do so too.
+    repo.auto_stage_resolved_conflicts(&[file_path.to_path_buf()])
         .with_context(|| format!("failed to stage resolved file '{}'", file_path.display()))?;
 
     Ok(())
