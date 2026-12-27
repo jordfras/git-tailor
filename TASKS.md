@@ -117,10 +117,15 @@ Guidelines:
   edits to adjacent lines, and the same edit on both sides where one side also
   changed the next line, without a window; git and libgit2 conflict on both.
   Fix in `builtin_cmd` (`src/mergetool.rs`).
+  Same command: label the panes as git does, `$MERGED (Base)`, `$MERGED (Local)`
+  and `$MERGED (Remote)`. Today the base pane is titled with the merged file's
+  path, and the other two with temp file names.
   Related: `run_tool_for_file` stages the file whenever the tool exits 0, without
-  checking for leftover conflict markers. Git distrusts the exit code of tools
-  without `trustExitCode` and asks instead. Check `<<<<<<<`/`>>>>>>>` lines in
-  `$MERGED` before staging, and leave the file conflicted if any remain.
+  checking for leftover conflict markers. Git trusts kdiff3's exit code
+  (`exit_code_trustable` in its wrapper), but not that of every tool: without
+  `trustExitCode` it checks whether `$MERGED` changed, and asks if not. Check
+  `<<<<<<<`/`>>>>>>>` lines in `$MERGED` before staging, whatever the tool, and
+  leave the file conflicted if any remain. For kdiff3 that is stricter than git.
 - [ ] T285 P2 feat - Offer to resolve trivial conflicts in the conflict dialog,
   one proposal at a time, before (or instead of) the merge tool. Git and libgit2
   conflict on changes that merely touch; in git-tailor that is the common case:
