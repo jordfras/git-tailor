@@ -374,7 +374,10 @@ pub(super) fn prepare_source(
     let Some(tip) = crate::dispatch::listed_tip(git_repo, app) else {
         return Ok(None);
     };
-    if let Err(e) = git_repo.refuse_if_cannot_commit(git_tailor::repo::Authorship::Kept) {
+    if let Err(e) = git_repo
+        .refuse_if_cannot_commit(git_tailor::repo::Authorship::Kept)
+        .and_then(|()| git_repo.refuse_if_interrupted_elsewhere())
+    {
         app.set_error_message(format!("{e:#}"));
         return Ok(None);
     }

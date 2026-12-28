@@ -723,6 +723,19 @@ pub(super) fn in_progress(repo: &Git2Repo) -> Result<Option<InProgress>> {
     Ok(load_doc(repo)?.in_progress)
 }
 
+/// The operation a run would leave interrupted if it died now.
+pub(super) fn interrupted(repo: &Git2Repo) -> Result<Option<InProgress>> {
+    Ok(interrupted_in(load_doc(repo)?))
+}
+
+/// A snapshot with no paused operation is a squash that has lifted the
+/// working-tree row into its temporary commit but not reached a conflict or
+/// completion, which is a phase of its own to recover.
+fn interrupted_in(doc: JournalDoc) -> Option<InProgress> {
+    doc.in_progress
+        .or(doc.worktree_source.map(InProgress::WorktreeSquash))
+}
+
 /// Clear the in-progress record after a clean completion or abort, keeping any
 /// undo/redo stack intact, and drop the in-progress pin ref.
 pub(super) fn clear_in_progress(repo: &mut Git2Repo) -> Result<()> {
@@ -1388,17 +1401,9 @@ fn invalid_json(path: &std::path::Path, e: &serde_json::Error) -> JournalStatus 
 }
 
 fn classify(doc: JournalDoc) -> JournalStatus {
-    match doc.in_progress {
+    match interrupted_in(doc) {
         Some(record) => JournalStatus::Recovered(Box::new(record)),
-        // A snapshot with no paused operation means the squash died between
-        // lifting the working-tree row into its temporary commit and reaching a
-        // conflict or completion. Surface it as its own recoverable phase.
-        None => match doc.worktree_source {
-            Some(snapshot) => {
-                JournalStatus::Recovered(Box::new(InProgress::WorktreeSquash(snapshot)))
-            }
-            None => JournalStatus::None,
-        },
+        None => JournalStatus::None,
     }
 }
 

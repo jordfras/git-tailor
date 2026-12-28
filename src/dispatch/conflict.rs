@@ -15,7 +15,6 @@
 // Side-effect handlers for resolving rebase and auto-stash conflicts: running
 // the merge tool or editor, and continuing or aborting the paused operation.
 
-use crate::refuse_unrecordable_or_bail;
 use anyhow::Result;
 use bstr::ByteSlice;
 use git_tailor::app::{AppMode, AppState};
@@ -35,7 +34,11 @@ pub(crate) fn handle_rebase_abort(
     pending: &mut PendingAutofixupSelection,
     state: ConflictState,
 ) -> Result<LoopAction> {
-    refuse_unrecordable_or_bail!(git_repo, app);
+    // Not the macro: on another branch, the abort's own refusal reopens the dialog.
+    if let Err(e) = git_repo.refuse_if_journal_unusable() {
+        app.set_error_message(format!("{e:#}"));
+        return Ok(LoopAction::Proceed);
+    }
     // Aborting unwinds the whole (possibly autofixup) operation back to its
     // original tip, so any pending cursor-restoration index no longer
     // applies — clear it rather than risk it leaking into a later reload.

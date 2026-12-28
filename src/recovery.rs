@@ -74,6 +74,13 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
     // history changes, so it doesn't clutter the journal or tools like gitk.
     let _ = git_repo.prune_stale_journal();
 
+    // Not even the auto-stash is restored: it belongs to that operation. An
+    // unreadable journal is reported below.
+    if let Ok(Some(waiting)) = git_repo.interrupted_elsewhere() {
+        app.set_error_message(waiting.to_string());
+        return;
+    }
+
     // Set when a recovered Edit's abort fails, so the branch is left wherever
     // the crash left it rather than back at the edit's original tip — the
     // trailing auto-stash restore below has to know not to reapply a stash
@@ -143,10 +150,14 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
                 // interrupted operation left it; otherwise the journal is stale
                 // (history changed outside git-tailor) and resuming or aborting
                 // would be unsafe.
-                let head_matches = git_repo
-                    .head_oid()
-                    .map(|head| head == state.new_tip_oid)
-                    .unwrap_or(false);
+                let on_its_branch = state.branch_refname.is_empty()
+                    || git_repo
+                        .head_branch()
+                        .is_ok_and(|branch| branch == state.branch_refname);
+                let head_matches = on_its_branch
+                    && git_repo
+                        .head_oid()
+                        .is_ok_and(|head| head == state.new_tip_oid);
                 if head_matches {
                     app.enter_recover_confirm(*state);
                 } else {
@@ -687,7 +698,7 @@ mod tests {
             let app = recover(&mut repo);
 
             let message = app.status.message.as_deref().unwrap_or_default();
-            assert!(message.contains("Switch to feature"), "{message}");
+            assert!(message.contains("waiting on feature"), "{message}");
             assert!(matches!(app.mode, AppMode::CommitList));
             assert_eq!(repo.restore_lifted_calls.get(), 0);
             assert_eq!(repo.clear_journal_calls.get(), 0);

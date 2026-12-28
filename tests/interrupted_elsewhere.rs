@@ -103,3 +103,18 @@ fn a_fold_is_elsewhere_on_another_branch() {
     test.repo.set_head("refs/heads/main").unwrap();
     assert_eq!(elsewhere(&test), on_feature("squash of unstaged changes"));
 }
+
+/// Recording a second operation would lose the first.
+#[test]
+fn no_operation_starts_while_another_branch_waits() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    test.repo.set_head("refs/heads/main").unwrap();
+    let tip = Oid::from(test.commit_file("b.txt", "b\n", "on main"));
+
+    let refused = test.git_repo().drop_commit(&tip, &tip).unwrap_err();
+
+    assert!(refused.to_string().contains("feature"), "{refused:#}");
+    assert_eq!(test.git_repo().head_oid().unwrap(), tip);
+    assert_eq!(elsewhere(&test), on_feature("edit"));
+}

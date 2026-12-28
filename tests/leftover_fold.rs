@@ -283,7 +283,8 @@ fn an_unreadable_journal_still_refuses_with_the_leftover() {
 }
 
 /// A record belongs to its branch: another branch made on the temporary commit
-/// sits on the same tip, but no fold is running on it.
+/// sits on the same tip, but no fold is running on it. The fold's own has moved
+/// on, or the drop would be refused for the fold still waiting there.
 #[test]
 fn a_record_from_another_branch_does_not_excuse_its_commit() {
     let Interrupted {
@@ -299,6 +300,9 @@ fn a_record_from_another_branch_does_not_excuse_its_commit() {
         .unwrap();
     test.repo.branch("other", &temp, false).unwrap();
     test.repo.set_head("refs/heads/other").unwrap();
+    test.repo
+        .reference("refs/heads/main", first, true, "moved on")
+        .unwrap();
     let head = git_repo.head_oid().unwrap();
 
     let result = git_repo.drop_commit(&Oid::from(first), &head);

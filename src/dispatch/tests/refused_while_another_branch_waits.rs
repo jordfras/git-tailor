@@ -1,0 +1,63 @@
+// Copyright 2026 Thomas Johannesson
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! See `RepoRead::refuse_if_interrupted_elsewhere`: refused before anything is
+//! stashed.
+
+use super::*;
+use crate::dispatch::staging::handle_stage_all;
+use git_tailor::repo::InterruptedElsewhere;
+
+fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
+    let mut repo = MockRepo {
+        elsewhere: Some(InterruptedElsewhere {
+            operation: "drop".to_string(),
+            branch: "feature".to_string(),
+        }),
+        ..MockRepo::default()
+    };
+    let mut app = app_on_branch();
+    run(&mut repo, &mut app);
+    assert_eq!(repo.autostash_save_calls.get(), 0, "nothing may be stashed");
+    let message = app.status.message.as_deref().unwrap_or_default();
+    assert!(message.contains("waiting on feature"), "{message:?}");
+}
+
+#[test]
+fn drop_is_refused() {
+    assert_refused(|repo, app| {
+        handle_execute_drop(repo, app, oid_repeating('c'), oid_repeating('a')).unwrap();
+    });
+}
+
+#[test]
+fn split_is_refused() {
+    assert_refused(|repo, app| {
+        execute_split(
+            repo,
+            app,
+            SplitStrategy::PerFile,
+            &oid_repeating('c'),
+            &oid_repeating('a'),
+            &mut NoProgress,
+        );
+    });
+}
+
+#[test]
+fn staging_is_refused() {
+    assert_refused(|repo, app| {
+        handle_stage_all(repo, app).unwrap();
+    });
+}

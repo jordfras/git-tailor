@@ -145,7 +145,10 @@ pub(crate) fn listed_tip(git_repo: &impl GitRepo, app: &mut AppState) -> Option<
 #[macro_export]
 macro_rules! refuse_unrecordable_or_bail {
     ($git_repo:expr, $app:expr) => {
-        if let Err(e) = $git_repo.refuse_if_journal_unusable() {
+        if let Err(e) = $git_repo
+            .refuse_if_journal_unusable()
+            .and_then(|()| $git_repo.refuse_if_interrupted_elsewhere())
+        {
             $app.set_error_message(format!("{e:#}"));
             return Ok(LoopAction::Proceed);
         }
@@ -161,7 +164,10 @@ macro_rules! refuse_uncommittable_or_bail {
         $crate::refuse_uncommittable_or_bail!($git_repo, $app, git_tailor::repo::Authorship::Kept);
     };
     ($git_repo:expr, $app:expr, $authorship:expr) => {
-        if let Err(e) = $git_repo.refuse_if_cannot_commit($authorship) {
+        if let Err(e) = $git_repo
+            .refuse_if_cannot_commit($authorship)
+            .and_then(|()| $git_repo.refuse_if_interrupted_elsewhere())
+        {
             $app.set_error_message(format!("{e:#}"));
             return Ok(LoopAction::Proceed);
         }

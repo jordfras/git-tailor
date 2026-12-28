@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Git2Repo, journal, lift_op};
 use crate::Oid;
-use crate::repo::{RepoRead, RepoWrite};
+use crate::repo::{InProgress, InterruptedElsewhere, RepoRead, RepoWrite};
 
 /// Why a rewrite cannot go through `merge`.
 pub(super) fn merge_refusal(merge: git2::Oid) -> anyhow::Error {
@@ -132,6 +132,50 @@ impl Git2Repo {
             .to_string())
     }
 
+    /// See [`RepoRead::interrupted_elsewhere`].
+    pub(super) fn find_interrupted_elsewhere(&self) -> Result<Option<InterruptedElsewhere>> {
+        let Some(record) = journal::interrupted(self)? else {
+            return Ok(None);
+        };
+        let (operation, branch, left_at) = match &record {
+            InProgress::Edit(edit) => ("edit".to_string(), &edit.branch_refname, None),
+            InProgress::Conflict(state) => (
+                state.operation_label.trim().to_lowercase(),
+                &state.branch_refname,
+                Some(&state.new_tip_oid),
+            ),
+            InProgress::WorktreeSquash(fold) => (
+                format!("squash of {}", fold.source.label().to_lowercase()),
+                &fold.branch_refname,
+                Some(&fold.temp_oid),
+            ),
+        };
+        // An edit's shell may leave HEAD detached, which is still the edit.
+        let detached_edit = left_at.is_none() && self.inner.head_detached()?;
+        if branch.is_empty()
+            || detached_edit
+            || *branch == self.current_branch_refname().unwrap_or_default()
+        {
+            return Ok(None);
+        }
+        // Once its branch has moved on there is nothing left to go back to.
+        if let Some(left_at) = left_at
+            && self
+                .inner
+                .refname_to_id(branch)
+                .ok()
+                .map(Oid::from)
+                .as_ref()
+                != Some(left_at)
+        {
+            return Ok(None);
+        }
+        Ok(Some(InterruptedElsewhere {
+            operation,
+            branch: branch.trim_start_matches("refs/heads/").to_string(),
+        }))
+    }
+
     /// Refuse when HEAD is no longer on the branch a paused operation belongs to.
     ///
     /// Resuming or aborting writes the result to a branch, and it has to be the
@@ -171,6 +215,10 @@ impl Git2Repo {
     /// would otherwise surface only once the user had resolved it.
     pub(super) fn refuse_if_cannot_start(&self, head_oid: &Oid) -> Result<()> {
         self.refuse_if_branch_moved(head_oid)?;
+        // An unreadable journal is for `refuse_if_journal_unusable` to refuse.
+        if let Ok(Some(waiting)) = self.interrupted_elsewhere() {
+            anyhow::bail!("{waiting}");
+        }
         self.refuse_if_uncommittable(crate::repo::Authorship::Kept)
     }
 

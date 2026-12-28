@@ -370,7 +370,7 @@ impl InProgress {
 /// An interrupted operation on a branch that is not checked out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterruptedElsewhere {
-    /// What was interrupted, as in "an interrupted drop".
+    /// What was interrupted, as in "interrupted drop".
     pub operation: String,
     /// The branch it is on, by its short name.
     pub branch: String,
@@ -381,8 +381,8 @@ impl std::fmt::Display for InterruptedElsewhere {
         let Self { operation, branch } = self;
         write!(
             f,
-            "An interrupted {operation} is waiting on {branch}. Switch to {branch} and \
-             start gt there to recover it, or run `gt --clean-journal` to discard it"
+            "Interrupted {operation} waiting on {branch}: switch there and run gt, \
+             or discard it with `gt --clean-journal`"
         )
     }
 }
@@ -687,6 +687,15 @@ pub trait RepoRead {
     /// branch than the one checked out. Recovering it from here would write to
     /// a branch and a working tree it has nothing to do with.
     fn interrupted_elsewhere(&self) -> Result<Option<InterruptedElsewhere>>;
+
+    /// Refuse to start an operation while another branch's is waiting: the
+    /// journal holds one, and recording a second would lose the first.
+    fn refuse_if_interrupted_elsewhere(&self) -> Result<()> {
+        match self.interrupted_elsewhere()? {
+            Some(waiting) => anyhow::bail!("{waiting}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Every history-mutating and journal/undo/staging operation on a repository —

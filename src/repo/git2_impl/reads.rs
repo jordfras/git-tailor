@@ -249,7 +249,7 @@ impl RepoRead for Git2Repo {
     }
 
     fn interrupted_elsewhere(&self) -> Result<Option<crate::repo::InterruptedElsewhere>> {
-        Ok(None)
+        self.find_interrupted_elsewhere()
     }
 }
 
