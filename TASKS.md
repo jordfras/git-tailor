@@ -203,7 +203,7 @@ Guidelines:
   Every view and key must cope with a list without commits, or without any rows:
   navigation, the matrix, drop, squash, move, split and autofixup. First failing
   test: the recovery case.
-- [ ] T291 P2 bug - Undo and redo check the commit HEAD is on, but not the branch.
+- [X] T291 P2 bug - Undo and redo check the commit HEAD is on, but not the branch.
   Rewrite a branch, fast-forward `main` to it, switch to `main` and press `u`:
   `main` moves back to the history from before the rewrite. In 4.0.0 too. Record
   the branch the undo history belongs to, and discard the history on any other.
