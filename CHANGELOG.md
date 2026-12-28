@@ -20,6 +20,9 @@ The format is based on
   show: staged or unstaged changes, an operation to undo or redo, or one that was
   interrupted. Killing `gt` in a conflict over the first commit of a branch left
   the branch without its commits and no way to recover them from `gt`
+- Undo and redo only act on the branch the operations were made on. After
+  fast-forwarding `main` to a branch rewritten in `gt`, undo on `main` moved it
+  back to the history from before the rewrite
 - `gt completions` refuses a flag or base branch given before it, such as
   `gt --clean-journal completions`, instead of running alone and silently
   ignoring it

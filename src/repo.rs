@@ -922,7 +922,7 @@ pub trait RepoWrite {
     /// to the tip recorded before it ran (and moving the record to the redo
     /// stack). Refuses if the working tree is dirty; reports
     /// [`UndoOutcome::Stale`] and discards the stack if the branch no longer
-    /// matches the recorded post-operation tip.
+    /// matches the recorded post-operation tip, or is another one.
     ///
     /// Undoing a working-tree fold moves the branch and the index and leaves the
     /// files alone, which restores everything a fold that ran cleanly touched —

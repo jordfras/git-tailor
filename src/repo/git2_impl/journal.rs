@@ -380,6 +380,10 @@ struct JournalDoc {
     undo: Vec<UndoRecord>,
     /// Undone operations available to redo, oldest first (top = last).
     redo: Vec<UndoRecord>,
+    /// Full name of the branch `undo` and `redo` belong to, `HEAD` when it was
+    /// detached. Another branch may be on the very commit they expect. `None` in
+    /// a journal from before this was recorded, which skips the check.
+    undo_branch: Option<String>,
     /// Auto-stash created for the in-flight operation, to be reapplied when it
     /// completes or aborts (survives a crash so recovery can restore the user's
     /// working-tree changes).
@@ -587,11 +591,19 @@ pub(super) fn prune_stale(repo: &mut Git2Repo) -> Result<()> {
     }
 }
 
+/// Whether the undo/redo stacks belong to another branch than HEAD is on.
+fn on_another_branch(repo: &Git2Repo, doc: &JournalDoc) -> bool {
+    doc.undo_branch.is_some() && doc.undo_branch != repo.current_branch_refname().ok()
+}
+
 /// Whether the undo/redo stacks no longer match HEAD (history was changed
-/// outside git-tailor). An empty history is never stale.
+/// outside git-tailor, or another branch checked out). An empty history is never stale.
 fn stacks_stale(repo: &Git2Repo, doc: &JournalDoc) -> Result<bool> {
     if doc.undo.is_empty() && doc.redo.is_empty() {
         return Ok(false);
+    }
+    if on_another_branch(repo, doc) {
+        return Ok(true);
     }
     let current = doc
         .undo
@@ -960,9 +972,14 @@ pub(super) fn record_mixed_undo(
 }
 
 /// Append a record to the undo stack, clearing the redo stack (a new action
-/// invalidates redo) and capping the depth.
+/// invalidates redo) and whatever belongs to another branch, and capping the
+/// depth.
 fn push_undo(repo: &mut Git2Repo, record: UndoRecord) -> Result<()> {
     let mut doc = load_doc(repo)?;
+    if on_another_branch(repo, &doc) {
+        doc.undo.clear();
+    }
+    doc.undo_branch = repo.current_branch_refname().ok();
     doc.undo.push(record);
     doc.redo.clear();
     while doc.undo.len() > MAX_UNDO_DEPTH {
@@ -998,6 +1015,10 @@ pub(super) fn apply_undo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
     let Some(record) = doc.undo.last().cloned() else {
         return Ok(UndoOutcome::Empty);
     };
+    if on_another_branch(repo, &doc) {
+        clear_stacks(repo, &mut doc)?;
+        return Ok(UndoOutcome::Stale);
+    }
 
     match &record {
         UndoRecord::RefMove {
@@ -1067,6 +1088,10 @@ pub(super) fn apply_redo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
     let Some(record) = doc.redo.last().cloned() else {
         return Ok(UndoOutcome::Empty);
     };
+    if on_another_branch(repo, &doc) {
+        clear_stacks(repo, &mut doc)?;
+        return Ok(UndoOutcome::Stale);
+    }
 
     match &record {
         UndoRecord::RefMove {
@@ -1440,6 +1465,7 @@ fn migrate_v1(old: JournalDocV1) -> JournalDoc {
         in_progress: None,
         undo: old.undo,
         redo: old.redo,
+        undo_branch: None,
         autostash: old.autostash,
         parked: None,
         worktree_source: None,
