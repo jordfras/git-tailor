@@ -23,6 +23,15 @@ The format is based on
 - Undo and redo only act on the branch the operations were made on. After
   fast-forwarding `main` to a branch rewritten in `gt`, undo on `main` moved it
   back to the history from before the rewrite
+- An operation interrupted on one branch is no longer recovered from another.
+  Starting `gt` there switched back to the branch of an interrupted edit and
+  overwrote uncommitted changes. `gt` now says which branch is waiting, and
+  starts no other operation until it is recovered or discarded with
+  `gt --clean-journal`
+- Recovering an interrupted edit stashes uncommitted changes instead of
+  discarding them, or, with `--no-stash`, refuses while there are any
+- The commit list is up to date when `gt` has recovered an interrupted operation
+  at startup, instead of showing the commits from before until reloaded
 - `gt completions` refuses a flag or base branch given before it, such as
   `gt --clean-journal completions`, instead of running alone and silently
   ignoring it

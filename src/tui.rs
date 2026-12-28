@@ -72,34 +72,37 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     let colors = cli.resolve_palette()?;
-    let mut tui = Tui::start(git_repo, initial_state(cli, colors, &bounds))?;
+    let mut app = initial_state(cli, colors);
+    check_journal_recovery(&mut git_repo, &mut app);
+    // Recovery may have moved the branch.
+    let bounds = resolve_oid_bounds(&git_repo, cli)?;
+    let mut tui = Tui::start(git_repo, app)?;
     if !tui.load(&bounds, cli.full)? {
         return tui.shutdown();
     }
-    // Before recovery, whose message matters more and replaces it.
-    if let Some(note) = bounds.fallback_note {
-        tui.app.status.set_notice(note);
-    } else if let Some(base) = bounds.no_commits_beyond {
-        tui.app
-            .status
-            .set_notice(format!("The branch has no commits beyond {base}"));
+    // What recovery had to say matters more.
+    if tui.app.status.message.is_none() {
+        if let Some(note) = bounds.fallback_note {
+            tui.app.status.set_notice(note);
+        } else if let Some(base) = bounds.no_commits_beyond {
+            tui.app
+                .status
+                .set_notice(format!("The branch has no commits beyond {base}"));
+        }
     }
-    check_journal_recovery(&mut tui.git_repo, &mut tui.app);
 
     tui.event_loop()?;
     tui.shutdown()
 }
 
 /// The app state before anything is loaded, set up as the flags ask.
-fn initial_state(cli: &Cli, colors: Colors, bounds: &OidBounds) -> AppState {
+fn initial_state(cli: &Cli, colors: Colors) -> AppState {
     let mut app = AppState::new();
     app.list.reverse = cli.reverse;
     app.list.scroll_margin = cli.scroll_margin;
     app.theme = cli.matrix_theme.unwrap_or_default();
     app.set_search_case(cli.search_case);
     app.colors = colors;
-    app.reference_oid = bounds.reference_oid.clone();
-    app.include_reference_oid = bounds.include_reference_oid;
     app.full_fragmap = cli.full;
     app
 }
@@ -144,10 +147,13 @@ impl Tui {
         })
     }
 
-    /// Load the commits in `bounds` behind a progress screen. False when the
-    /// user canceled it.
+    /// Load the commits in `bounds` behind a progress screen, under the dialog
+    /// recovery may have opened. False when the user canceled it.
     fn load(&mut self, bounds: &OidBounds, full: bool) -> Result<bool> {
-        load_with_progress(
+        self.app.reference_oid = bounds.reference_oid.clone();
+        self.app.include_reference_oid = bounds.include_reference_oid;
+        let opened = self.app.mode.clone();
+        let loaded = load_with_progress(
             &self.git_repo,
             &mut self.terminal_guard,
             &mut self.app,
@@ -155,7 +161,11 @@ impl Tui {
             &bounds.reference_oid,
             bounds.include_reference_oid,
             full,
-        )
+        )?;
+        if loaded {
+            self.app.mode = opened;
+        }
+        Ok(loaded)
     }
 
     fn event_loop(&mut self) -> Result<()> {

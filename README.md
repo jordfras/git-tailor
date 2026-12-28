@@ -243,7 +243,8 @@ git config --global merge.tool vimdiff
 
 git-tailor rewrites branch history, so the usual rewrite caveats apply. To keep
 that safe, every operation is journaled before it runs: anything can be undone
-and redone, and an interrupted run is recovered the next time you start `gt`.
+and redone, and an interrupted run is recovered the next time you start `gt` on
+that branch.
 Uncommitted changes are stashed around an operation and put back afterwards,
 or, with `--no-stash`, the operation refuses to run. As with any history
 rewriting, having the branch pushed to a
