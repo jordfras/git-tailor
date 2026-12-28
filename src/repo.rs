@@ -80,6 +80,17 @@ pub struct UnfinishedOperation {
     pub branch: String,
     /// Where the branch was before it.
     pub original_tip: Oid,
+    pub left: LeftBranch,
+}
+
+/// What became of the branch of an operation that is discarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftBranch {
+    /// As the operation left it, so going back loses nothing else.
+    PartWay,
+    /// Moved since, so it may hold newer commits.
+    Moved,
+    Deleted,
 }
 
 /// A working tree git-tailor kept when it had to discard the record naming it.

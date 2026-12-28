@@ -19,7 +19,7 @@ use anyhow::Result;
 
 use super::{Git2Repo, journal};
 use crate::Oid;
-use crate::repo::{InProgress, Interrupted, Standing, UnfinishedOperation};
+use crate::repo::{InProgress, Interrupted, LeftBranch, Standing, UnfinishedOperation};
 
 /// See [`crate::repo::RepoRead::interrupted`].
 pub(super) fn interrupted(repo: &Git2Repo) -> Result<Option<Interrupted>> {
@@ -83,6 +83,7 @@ pub(super) fn unfinished(repo: &Git2Repo) -> Option<UnfinishedOperation> {
         operation: record.operation(),
         branch: branch.trim_start_matches("refs/heads/").to_string(),
         original_tip,
+        left: LeftBranch::PartWay,
     })
 }
 
@@ -94,5 +95,6 @@ fn unfinished_by_pin(repo: &Git2Repo) -> Option<UnfinishedOperation> {
         operation: "operation".to_string(),
         branch: "the branch".to_string(),
         original_tip,
+        left: LeftBranch::PartWay,
     })
 }

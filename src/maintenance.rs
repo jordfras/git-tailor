@@ -71,6 +71,7 @@ fn way_back(unfinished: &UnfinishedOperation) -> String {
         operation,
         branch,
         original_tip,
+        ..
     } = unfinished;
     format!(
         "Discarded an interrupted {operation}, which left {branch} part-way rewritten: \

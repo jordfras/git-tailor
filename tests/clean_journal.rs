@@ -19,7 +19,7 @@
 mod common;
 
 use common::prelude::*;
-use git_tailor::repo::{UnfinishedOperation, WorktreeSource};
+use git_tailor::repo::{LeftBranch, UnfinishedOperation, WorktreeSource};
 
 fn head_oid(test: &common::TestRepo) -> git2::Oid {
     test.repo.head().unwrap().target().unwrap()
@@ -475,11 +475,13 @@ fn clean_refuses_rather_than_sweeping_a_fold_it_could_not_rescue() {
     );
 }
 
+/// Left part-way on `branch`.
 fn unfinished(operation: &str, branch: &str, original_tip: git2::Oid) -> UnfinishedOperation {
     UnfinishedOperation {
         operation: operation.to_string(),
         branch: branch.to_string(),
         original_tip: Oid::from(original_tip),
+        left: LeftBranch::PartWay,
     }
 }
 
@@ -554,7 +556,11 @@ fn clean_says_where_the_branch_was_when_the_journal_cannot_be_read() {
 
     assert_eq!(
         summary.unfinished,
-        Some(unfinished("operation", "the branch", second))
+        Some(UnfinishedOperation {
+            left: LeftBranch::Moved,
+            ..unfinished("operation", "the branch", second)
+        }),
+        "nothing says whether the branch is as the operation left it"
     );
 }
 
@@ -571,4 +577,87 @@ fn clean_has_nothing_to_say_about_a_branch_already_back() {
         .unwrap();
 
     assert_eq!(git_repo.clean_journal().unwrap().unfinished, None);
+}
+
+/// A drop of `first` paused in a conflict, which leaves `main` on `base`.
+fn interrupted_drop() -> (common::TestRepo, [git2::Oid; 3]) {
+    let (test, commits) = three_commits();
+    let [_, first, second] = commits.map(Oid::from);
+    expect_rebase_conflict!(test.git_repo().drop_commit(&first, &second).unwrap());
+    (test, commits)
+}
+
+fn reset_hard(test: &common::TestRepo, to: git2::Oid) {
+    let commit = test.repo.find_object(to, None).unwrap();
+    test.repo
+        .reset(&commit, git2::ResetType::Hard, None)
+        .unwrap();
+}
+
+/// Resetting to it would lose what was committed since.
+#[test]
+fn clean_has_nothing_to_say_about_a_branch_restored_and_built_on() {
+    let (test, [_, _, second]) = interrupted_drop();
+    reset_hard(&test, second);
+    test.commit_file("b.txt", "b\n", "newer");
+
+    assert_eq!(test.git_repo().clean_journal().unwrap().unfinished, None);
+}
+
+#[test]
+fn clean_tells_a_branch_that_moved_from_one_left_part_way() {
+    let (test, [base, _, second]) = interrupted_drop();
+    reset_hard(&test, base);
+    test.commit_file("b.txt", "b\n", "newer");
+
+    assert_eq!(
+        test.git_repo().clean_journal().unwrap().unfinished,
+        Some(UnfinishedOperation {
+            left: LeftBranch::Moved,
+            ..unfinished("drop", "main", second)
+        })
+    );
+}
+
+#[test]
+fn clean_tells_when_the_branch_is_gone() {
+    let (test, [_, _, second]) = interrupted_drop();
+    let head = test.repo.head().unwrap().target().unwrap();
+    test.repo
+        .reference("refs/heads/other", head, true, "elsewhere")
+        .unwrap();
+    test.repo.set_head("refs/heads/other").unwrap();
+    test.repo
+        .find_reference("refs/heads/main")
+        .unwrap()
+        .delete()
+        .unwrap();
+
+    assert_eq!(
+        test.git_repo().clean_journal().unwrap().unfinished,
+        Some(UnfinishedOperation {
+            left: LeftBranch::Deleted,
+            ..unfinished("drop", "main", second)
+        })
+    );
+}
+
+/// A record whose rescue failed can outlive its fold.
+#[test]
+fn clean_does_not_take_an_older_folds_start_for_the_operations_own() {
+    let (test, [_, _, second]) = three_commits();
+    test.write_file("a.txt", "changed\n");
+    let mut git_repo = test.git_repo();
+    common::lift_at_head(&mut git_repo, WorktreeSource::Unstaged).unwrap();
+    reset_hard(&test, second);
+    let [dropped, head] = ["third\n", "fourth\n"].map(|v| test.commit_file("a.txt", v, v));
+    expect_rebase_conflict!(
+        git_repo
+            .drop_commit(&Oid::from(dropped), &Oid::from(head))
+            .unwrap()
+    );
+
+    let summary = git_repo.clean_journal().unwrap();
+
+    assert_eq!(summary.unfinished, Some(unfinished("drop", "main", head)));
 }
