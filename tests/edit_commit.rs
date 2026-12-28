@@ -586,6 +586,26 @@ fn aborting_an_edit_with_uncommitted_changes_is_refused_without_stashing() {
     assert_eq!(git_repo.head_oid().unwrap(), Oid::from(f.edited));
 }
 
+/// The journal holds one operation, and only the edit's record names the
+/// commits above the edited one.
+#[test]
+fn no_operation_replaces_an_edit_that_could_not_be_aborted() {
+    let f = fixture();
+    edit_left_dirty(&f);
+    let mut git_repo = f.test.git_repo();
+    git_repo.set_autostash(false);
+    assert!(git_repo.abort_edit().is_err());
+    f.test.stage_file("b.txt");
+    let tip = Oid::from(f.test.commit("the changes in the way"));
+
+    let result = git_repo.drop_commit(&tip, &tip);
+
+    assert!(result.is_err());
+    assert_eq!(git_repo.head_oid().unwrap(), tip);
+    git_repo.abort_edit().unwrap();
+    assert_eq!(git_repo.head_oid().unwrap(), Oid::from(f.head));
+}
+
 /// Aborting restores the original tip, which brings back every file the edited
 /// commit did not have — the same collision `begin_edit` already refuses, on the
 /// way back out.
