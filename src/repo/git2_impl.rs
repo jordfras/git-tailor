@@ -384,11 +384,11 @@ impl RepoWrite for Git2Repo {
     }
 
     fn undo(&mut self) -> Result<super::UndoOutcome> {
-        journal::apply_undo(self)
+        journal::undo(self)
     }
 
     fn redo(&mut self) -> Result<super::UndoOutcome> {
-        journal::apply_redo(self)
+        journal::redo(self)
     }
 
     fn stage_all(&mut self) -> Result<super::StageOutcome> {

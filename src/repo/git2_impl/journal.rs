@@ -281,25 +281,59 @@ impl UndoRecord {
         )
     }
 
-    /// Where HEAD should sit while this op is *applied* (top of the undo stack):
-    /// after the ref move, or unchanged for an index-only op.
-    fn applied_head(&self) -> &Oid {
+    /// Where the operation started from and where it ended.
+    fn positions(&self) -> Positions<'_> {
         match self {
-            UndoRecord::RefMove { tip_after, .. }
-            | UndoRecord::Commit { tip_after, .. }
-            | UndoRecord::MixedReset { tip_after, .. } => tip_after,
-            UndoRecord::IndexChange { head, .. } => head,
-        }
-    }
-
-    /// Where HEAD should sit while this op is *undone* (top of the redo stack):
-    /// back at the pre-op tip, or unchanged for an index-only op.
-    fn unapplied_head(&self) -> &Oid {
-        match self {
-            UndoRecord::RefMove { tip_before, .. }
-            | UndoRecord::Commit { tip_before, .. }
-            | UndoRecord::MixedReset { tip_before, .. } => tip_before,
-            UndoRecord::IndexChange { head, .. } => head,
+            UndoRecord::RefMove {
+                tip_before,
+                tip_after,
+                ..
+            }
+            | UndoRecord::Commit {
+                tip_before,
+                tip_after,
+                ..
+            } => Positions {
+                before: Position {
+                    tip: tip_before,
+                    index_tree: None,
+                },
+                after: Position {
+                    tip: tip_after,
+                    index_tree: None,
+                },
+            },
+            UndoRecord::IndexChange {
+                head,
+                index_tree_before,
+                index_tree_after,
+                ..
+            } => Positions {
+                before: Position {
+                    tip: head,
+                    index_tree: Some(index_tree_before),
+                },
+                after: Position {
+                    tip: head,
+                    index_tree: Some(index_tree_after),
+                },
+            },
+            UndoRecord::MixedReset {
+                tip_before,
+                tip_after,
+                index_tree_before,
+                index_tree_after,
+                ..
+            } => Positions {
+                before: Position {
+                    tip: tip_before,
+                    index_tree: Some(index_tree_before),
+                },
+                after: Position {
+                    tip: tip_after,
+                    index_tree: Some(index_tree_after),
+                },
+            },
         }
     }
 
@@ -328,6 +362,36 @@ impl UndoRecord {
                 index_tree_after,
                 ..
             } => vec![tip_before, tip_after, index_tree_before, index_tree_after],
+        }
+    }
+}
+
+/// Where the branch is, and what is staged.
+struct Position<'a> {
+    tip: &'a Oid,
+    /// `None` when the operation does not depend on what is staged.
+    index_tree: Option<&'a Oid>,
+}
+
+/// The two ends of an [`UndoRecord`]. Undo goes from `after` to `before`, and
+/// redo the other way.
+struct Positions<'a> {
+    before: Position<'a>,
+    after: Position<'a>,
+}
+
+/// Which way to go through the undo history.
+#[derive(Clone, Copy)]
+enum Direction {
+    Undo,
+    Redo,
+}
+
+impl Direction {
+    fn verb(self) -> &'static str {
+        match self {
+            Direction::Undo => "undo",
+            Direction::Redo => "redo",
         }
     }
 }
@@ -425,6 +489,16 @@ fn journal_dir(repo: &Git2Repo) -> PathBuf {
 
 fn journal_path(repo: &Git2Repo) -> PathBuf {
     journal_dir(repo).join("journal.json")
+}
+
+impl JournalDoc {
+    /// The records `direction` takes from, the next one last.
+    fn stack(&self, direction: Direction) -> &[UndoRecord] {
+        match direction {
+            Direction::Undo => &self.undo,
+            Direction::Redo => &self.redo,
+        }
+    }
 }
 
 /// Load the current document, returning an empty default when the file is absent.
@@ -617,7 +691,7 @@ fn was_renamed_during(repo: &Git2Repo, doc: &JournalDoc, old: &str, current: &st
         .undo
         .iter()
         .chain(&doc.redo)
-        .flat_map(|record| [record.applied_head(), record.unapplied_head()])
+        .flat_map(|record| [record.positions().before.tip, record.positions().after.tip])
         .map(git2::Oid::from)
         .collect();
     repo.inner.reflog(current).is_ok_and(|log| {
@@ -644,8 +718,8 @@ fn stacks_stale(repo: &Git2Repo, doc: &JournalDoc) -> Result<bool> {
     let current = doc
         .undo
         .last()
-        .map(UndoRecord::applied_head)
-        .or_else(|| doc.redo.last().map(UndoRecord::unapplied_head));
+        .map(|record| record.positions().after.tip)
+        .or_else(|| doc.redo.last().map(|record| record.positions().before.tip));
     Ok(current != Some(&repo.head_oid()?))
 }
 
@@ -1044,281 +1118,115 @@ fn push_undo(repo: &mut Git2Repo, record: UndoRecord) -> Result<()> {
 /// skip the auto-stash dance that would otherwise stash away (and reapply) the
 /// very state it restores.
 pub(super) fn pending_undo_skips_autostash(repo: &Git2Repo) -> Result<bool> {
-    Ok(load_doc(repo)?
-        .undo
-        .last()
-        .is_some_and(UndoRecord::skips_autostash))
+    next_record_skips_autostash(repo, Direction::Undo)
 }
 
-/// Whether the next redo leaves the working tree untouched. See
-/// [`pending_undo_skips_autostash`].
+/// As [`pending_undo_skips_autostash`], for the next redo.
 pub(super) fn pending_redo_skips_autostash(repo: &Git2Repo) -> Result<bool> {
+    next_record_skips_autostash(repo, Direction::Redo)
+}
+
+fn next_record_skips_autostash(repo: &Git2Repo, direction: Direction) -> Result<bool> {
     Ok(load_doc(repo)?
-        .redo
+        .stack(direction)
         .last()
         .is_some_and(UndoRecord::skips_autostash))
 }
 
-/// Undo the most recent operation, moving its record to the redo stack. A
-/// history-rewriting op restores its pre-operation tip; an index-only op restores
-/// its pre-operation index tree; a commit soft-resets to its parent.
-pub(super) fn apply_undo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
+/// Undo the most recent operation.
+pub(super) fn undo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
+    apply_next_record(repo, Direction::Undo)
+}
+
+/// Redo the most recently undone operation.
+pub(super) fn redo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
+    apply_next_record(repo, Direction::Redo)
+}
+
+/// Apply the next record in `direction` and move it to the other stack. Both
+/// stacks are cleared when they no longer describe the branch: history was
+/// changed outside git-tailor.
+fn apply_next_record(repo: &mut Git2Repo, direction: Direction) -> Result<UndoOutcome> {
     let mut doc = load_doc(repo)?;
-    let Some(record) = doc.undo.last().cloned() else {
+    let Some(record) = doc.stack(direction).last().cloned() else {
         return Ok(UndoOutcome::Empty);
     };
-    if on_another_branch(repo, &doc) {
+    let Positions { before, after } = record.positions();
+    let (from, to) = match direction {
+        Direction::Undo => (after, before),
+        Direction::Redo => (before, after),
+    };
+    if on_another_branch(repo, &doc) || !is_at(repo, &from)? {
         clear_stacks(repo, &mut doc)?;
         return Ok(UndoOutcome::Stale);
     }
+    move_to(repo, &to, &record, direction)?;
 
-    match &record {
-        UndoRecord::RefMove {
-            tip_before,
-            tip_after,
-            label,
-        } => {
-            if !revert_ref(repo, &mut doc, tip_after, tip_before, "undo", label)? {
-                return Ok(UndoOutcome::Stale);
-            }
+    match direction {
+        Direction::Undo => {
+            doc.undo.pop();
+            doc.redo.push(record.clone());
         }
-        UndoRecord::IndexChange {
-            head,
-            index_tree_before,
-            index_tree_after,
-            ..
-        } => {
-            if !revert_index(repo, &mut doc, head, index_tree_after, index_tree_before)? {
-                return Ok(UndoOutcome::Stale);
-            }
-        }
-        UndoRecord::Commit {
-            tip_before,
-            tip_after,
-            label,
-        } => {
-            if !revert_soft(repo, &mut doc, tip_after, tip_before, "undo", label)? {
-                return Ok(UndoOutcome::Stale);
-            }
-        }
-        UndoRecord::MixedReset {
-            tip_before,
-            tip_after,
-            index_tree_before,
-            index_tree_after,
-            label,
-        } => {
-            if !revert_mixed(
-                repo,
-                &mut doc,
-                MixedRevert {
-                    expected_tip: tip_after,
-                    expected_index: index_tree_after,
-                    target_tip: tip_before,
-                    target_index: index_tree_before,
-                },
-                "undo",
-                label,
-            )? {
-                return Ok(UndoOutcome::Stale);
-            }
+        Direction::Redo => {
+            doc.redo.pop();
+            doc.undo.push(record.clone());
         }
     }
-
-    doc.undo.pop();
-    doc.redo.push(record.clone());
     save(repo, &mut doc)?;
     Ok(UndoOutcome::Done {
         label: record.label().to_string(),
     })
 }
 
-/// Redo the most recently undone operation, moving its record back to the undo
-/// stack: restore its post-operation tip, or its post-operation index tree.
-pub(super) fn apply_redo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
-    let mut doc = load_doc(repo)?;
-    let Some(record) = doc.redo.last().cloned() else {
-        return Ok(UndoOutcome::Empty);
-    };
-    if on_another_branch(repo, &doc) {
-        clear_stacks(repo, &mut doc)?;
-        return Ok(UndoOutcome::Stale);
-    }
-
-    match &record {
-        UndoRecord::RefMove {
-            tip_before,
-            tip_after,
-            label,
-        } => {
-            if !revert_ref(repo, &mut doc, tip_before, tip_after, "redo", label)? {
-                return Ok(UndoOutcome::Stale);
-            }
-        }
-        UndoRecord::IndexChange {
-            head,
-            index_tree_before,
-            index_tree_after,
-            ..
-        } => {
-            if !revert_index(repo, &mut doc, head, index_tree_before, index_tree_after)? {
-                return Ok(UndoOutcome::Stale);
-            }
-        }
-        UndoRecord::Commit {
-            tip_before,
-            tip_after,
-            label,
-        } => {
-            if !revert_soft(repo, &mut doc, tip_before, tip_after, "redo", label)? {
-                return Ok(UndoOutcome::Stale);
-            }
-        }
-        UndoRecord::MixedReset {
-            tip_before,
-            tip_after,
-            index_tree_before,
-            index_tree_after,
-            label,
-        } => {
-            if !revert_mixed(
-                repo,
-                &mut doc,
-                MixedRevert {
-                    expected_tip: tip_before,
-                    expected_index: index_tree_before,
-                    target_tip: tip_after,
-                    target_index: index_tree_after,
-                },
-                "redo",
-                label,
-            )? {
-                return Ok(UndoOutcome::Stale);
-            }
-        }
-    }
-
-    doc.redo.pop();
-    doc.undo.push(record.clone());
-    save(repo, &mut doc)?;
-    Ok(UndoOutcome::Done {
-        label: record.label().to_string(),
-    })
-}
-
-/// Move the branch ref from `expected` to `target` and check it out. Returns
-/// `false` (after clearing the now-stale stacks) when HEAD has drifted from
-/// `expected` — history was changed outside git-tailor.
-fn revert_ref(
-    repo: &mut Git2Repo,
-    doc: &mut JournalDoc,
-    expected: &Oid,
-    target: &Oid,
-    verb: &str,
-    label: &str,
-) -> Result<bool> {
-    if &repo.head_oid()? != expected {
-        clear_stacks(repo, doc)?;
+/// Whether the branch, and the index if `position` says what it held, are still
+/// there. Going anywhere else from here would discard the user's own changes.
+fn is_at(repo: &Git2Repo, position: &Position<'_>) -> Result<bool> {
+    if repo.head_oid()? != *position.tip {
         return Ok(false);
     }
-    repo.check_no_dirty_state()?;
-    restore_tip(repo, target, verb, label)?;
-    Ok(true)
-}
-
-/// Restore `target` index tree, expecting the index to currently hold
-/// `expected`. Returns `false` (after clearing the now-stale stacks) when the
-/// ref has drifted from `head` or the index no longer matches `expected` — the
-/// user staged something else outside this undo history.
-fn revert_index(
-    repo: &mut Git2Repo,
-    doc: &mut JournalDoc,
-    head: &Oid,
-    expected: &Oid,
-    target: &Oid,
-) -> Result<bool> {
-    if &repo.head_oid()? != head || &current_index_tree(repo)? != expected {
-        clear_stacks(repo, doc)?;
-        return Ok(false);
+    match position.index_tree {
+        Some(tree) => Ok(current_index_tree(repo)? == *tree),
+        None => Ok(true),
     }
-    restore_index(repo, target)
 }
 
-/// Soft-move the branch ref from `expected` to `target` (`reset --soft`),
-/// leaving the index and working tree untouched, so a committed change reappears
-/// as staged on undo. Returns `false` (after clearing the now-stale stacks) when
-/// HEAD has drifted from `expected`.
-fn revert_soft(
+/// Take the branch and the index to `target`, one end of `record`. Only a
+/// [`UndoRecord::RefMove`] touches the working tree.
+fn move_to(
     repo: &mut Git2Repo,
-    doc: &mut JournalDoc,
-    expected: &Oid,
-    target: &Oid,
-    verb: &str,
-    label: &str,
-) -> Result<bool> {
-    if &repo.head_oid()? != expected {
-        clear_stacks(repo, doc)?;
-        return Ok(false);
+    target: &Position<'_>,
+    record: &UndoRecord,
+    direction: Direction,
+) -> Result<()> {
+    let tip = git2::Oid::from(target.tip);
+    let reflog_message = format!(
+        "git-tailor: {} {}",
+        direction.verb(),
+        record.label().to_lowercase()
+    );
+    match record {
+        UndoRecord::RefMove { .. } => {
+            repo.check_no_dirty_state()?;
+            // Checking out needs the tip being left, to remove the files the
+            // restored one does not have.
+            let left_tip = repo.head_oid()?;
+            repo.advance_and_checkout(tip, &left_tip, &reflog_message)?;
+        }
+        UndoRecord::Commit { .. } | UndoRecord::MixedReset { .. } => {
+            repo.advance_branch_ref(tip, &reflog_message)?;
+        }
+        UndoRecord::IndexChange { .. } => {}
     }
-    repo.advance_branch_ref(
-        git2::Oid::from(target),
-        &format!("git-tailor: {verb} {}", label.to_lowercase()),
-    )?;
-    Ok(true)
-}
-
-/// Where a mixed reset is coming from and going to.
-struct MixedRevert<'a> {
-    expected_tip: &'a Oid,
-    expected_index: &'a Oid,
-    target_tip: &'a Oid,
-    target_index: &'a Oid,
-}
-
-/// Move the branch ref *and* the index (`reset --mixed`), leaving the working
-/// tree alone. Returns `false` (after clearing the now-stale stacks) when either
-/// the ref or the index has drifted — as for an index-only record, a mismatch
-/// means the user changed things outside this history, and forcing the recorded
-/// state over it would discard their work.
-fn revert_mixed(
-    repo: &mut Git2Repo,
-    doc: &mut JournalDoc,
-    revert: MixedRevert<'_>,
-    verb: &str,
-    label: &str,
-) -> Result<bool> {
-    if &repo.head_oid()? != revert.expected_tip
-        || &current_index_tree(repo)? != revert.expected_index
-    {
-        clear_stacks(repo, doc)?;
-        return Ok(false);
+    if let Some(tree) = target.index_tree {
+        repo.set_index_tree(git2::Oid::from(tree))?;
     }
-    repo.advance_branch_ref(
-        git2::Oid::from(revert.target_tip),
-        &format!("git-tailor: {verb} {}", label.to_lowercase()),
-    )?;
-    restore_index(repo, revert.target_index)?;
-    Ok(true)
+    Ok(())
 }
 
 fn clear_stacks(repo: &mut Git2Repo, doc: &mut JournalDoc) -> Result<()> {
     doc.undo.clear();
     doc.redo.clear();
     save(repo, doc)
-}
-
-/// Point the current branch at `target` and check it out.
-fn restore_tip(repo: &mut Git2Repo, target: &Oid, verb: &str, label: &str) -> Result<()> {
-    // The working tree currently reflects the tip we're moving away from, so
-    // capture it before advancing — checkout_head needs it to remove files the
-    // restored tip no longer contains.
-    let prev_tip = repo.head_oid()?;
-    let oid = git2::Oid::from(target);
-    repo.advance_and_checkout(
-        oid,
-        &prev_tip,
-        &format!("git-tailor: {verb} {}", label.to_lowercase()),
-    )
 }
 
 /// Tree OID of the on-disk index, without mutating it. Used to snapshot the
@@ -1330,14 +1238,6 @@ pub(super) fn current_index_tree(repo: &Git2Repo) -> Result<Oid> {
         .write_tree()
         .context("failed to snapshot index tree")?
         .into())
-}
-
-/// Reset the index to `target` tree, leaving the branch ref and working tree
-/// untouched. Always returns `Ok(true)` so callers can treat it as the
-/// non-stale arm of `revert_index`.
-fn restore_index(repo: &mut Git2Repo, target: &Oid) -> Result<bool> {
-    repo.set_index_tree(git2::Oid::from(target))?;
-    Ok(true)
 }
 
 /// Read the journal and classify it for the startup recovery flow.
