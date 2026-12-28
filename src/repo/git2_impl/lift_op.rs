@@ -301,11 +301,7 @@ pub(super) fn continue_carry(
         // Journaled as well as returned: the chain path gets this from the
         // `journaled` wrapper, which a carry does not go through, and a crash
         // here should recover the dialog the user is looking at.
-        let unresolved = ConflictState {
-            conflicting_files: files,
-            still_unresolved: true,
-            ..state.clone()
-        };
+        let unresolved = state.clone().with_files_left(files, true);
         journal::set_in_progress(repo, &InProgress::Conflict(Box::new(unresolved.clone())))?;
         return Ok(RebaseOutcome::Conflict(Box::new(unresolved)));
     }

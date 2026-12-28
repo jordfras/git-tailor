@@ -140,17 +140,13 @@ pub(crate) fn handle_rebase_continue(
     };
     keep_confirmed_files(git_repo, app, state.still_unresolved);
     let is_autofixup = state.autofixup_context.is_some();
-    let _ = git_repo.auto_stage_resolved_conflicts(&state.conflicting_files);
+    let _ = git_repo.auto_stage_resolved_conflicts(&state.files_to_stage());
     if let Resume::Squash(ref ctx) = state.resume {
         let original_oid = state.original_branch_oid.clone();
         let ctx_clone = ctx.clone();
         let conflict_files = git_repo.read_conflicting_files();
         if !conflict_files.is_empty() {
-            app.enter_rebase_conflict(git_tailor::repo::ConflictState {
-                conflicting_files: conflict_files,
-                still_unresolved: true,
-                ..state
-            });
+            app.enter_rebase_conflict(state.with_files_left(conflict_files, true));
             return Ok(LoopAction::Continue);
         }
         // An autofixup batch never pauses for interactive editing per pair
@@ -352,11 +348,7 @@ pub(crate) fn handle_run_conflict_tool(
     outcome: Result<ToolRun>,
 ) -> LoopAction {
     finish_conflict_tool(git_repo, app, tool_name, outcome, |new_files| {
-        AppMode::RebaseConflict(Box::new(ConflictState {
-            conflicting_files: new_files,
-            still_unresolved: false,
-            ..conflict_state
-        }))
+        AppMode::RebaseConflict(Box::new(conflict_state.with_files_left(new_files, false)))
     })
 }
 

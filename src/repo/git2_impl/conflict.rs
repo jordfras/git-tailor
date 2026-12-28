@@ -43,11 +43,10 @@ pub(super) fn rebase_continue(repo: &mut Git2Repo, state: &ConflictState) -> Res
         // markers. Stay in RebaseConflict mode with a refreshed file
         // list so the dialog keeps the user informed rather than bailing
         // out and leaving the repo in a broken state.
-        return Ok(RebaseOutcome::Conflict(Box::new(ConflictState {
-            conflicting_files: collect_conflict_files(&repo.inner),
-            still_unresolved: true,
-            ..state.clone()
-        })));
+        let left = collect_conflict_files(&repo.inner);
+        return Ok(RebaseOutcome::Conflict(Box::new(
+            state.clone().with_files_left(left, true),
+        )));
     }
 
     let new_tree_oid = index.write_tree()?;

@@ -1152,6 +1152,20 @@ pub trait GitRepo: RepoRead + RepoWrite {}
 impl<T: RepoRead + RepoWrite> GitRepo for T {}
 
 impl ConflictState {
+    /// This conflict with only `left` still to resolve.
+    pub fn with_files_left(self, left: Vec<PathBuf>, still_unresolved: bool) -> Self {
+        ConflictState {
+            conflicting_files: left,
+            still_unresolved,
+            ..self
+        }
+    }
+
+    /// The files to stage as they are on disk before continuing, if resolved.
+    pub fn files_to_stage(&self) -> Vec<PathBuf> {
+        self.conflicting_files.clone()
+    }
+
     /// Whether this conflict arose from a squash-time tree conflict
     /// (as opposed to a descendant rebase conflict).
     pub fn is_squash_tree_conflict(&self) -> bool {
