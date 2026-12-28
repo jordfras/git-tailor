@@ -416,3 +416,88 @@ fn undo_does_not_clobber_a_colliding_untracked_file() {
         "undo must not overwrite an untracked file (outcome: {outcome:?})"
     );
 }
+
+/// A dropped commit on `feature`, with `main` fast-forwarded to the result and
+/// checked out. Both branches are then on the tip the undo history expects.
+fn on_main_after_a_drop_on_feature() -> common::TestRepo {
+    let test = common::TestRepo::new();
+    let base = test.commit_file("a.txt", "a\n", "base");
+    test.repo
+        .branch("feature", &test.repo.find_commit(base).unwrap(), true)
+        .unwrap();
+    test.repo.set_head("refs/heads/feature").unwrap();
+    test.commit_file("b.txt", "b\n", "keep");
+    let dropped = test.commit_file("c.txt", "c\n", "drop me");
+    assert_rebase_complete!(
+        test.git_repo()
+            .drop_commit(&Oid::from(dropped), &Oid::from(dropped))
+            .unwrap()
+    );
+    switch_to_same_tip(&test, "refs/heads/main");
+    test
+}
+
+/// Check out `branch` after moving it to the commit HEAD is on.
+fn switch_to_same_tip(test: &common::TestRepo, branch: &str) {
+    test.repo
+        .reference(branch, head_oid(test), true, "fast-forward")
+        .unwrap();
+    test.repo.set_head(branch).unwrap();
+}
+
+#[test]
+fn undo_leaves_another_branch_on_the_same_commit_alone() {
+    let test = on_main_after_a_drop_on_feature();
+    let tip = head_oid(&test);
+    assert!(matches!(
+        test.git_repo().undo().unwrap(),
+        UndoOutcome::Stale
+    ));
+    assert_eq!(head_oid(&test), tip);
+}
+
+#[test]
+fn redo_leaves_another_branch_on_the_same_commit_alone() {
+    let test = on_main_after_a_drop_on_feature();
+    test.repo.set_head("refs/heads/feature").unwrap();
+    expect_done(test.git_repo().undo().unwrap());
+    switch_to_same_tip(&test, "refs/heads/main");
+    let tip = head_oid(&test);
+    assert!(matches!(
+        test.git_repo().redo().unwrap(),
+        UndoOutcome::Stale
+    ));
+    assert_eq!(head_oid(&test), tip);
+}
+
+#[test]
+fn prune_clears_undo_history_from_another_branch() {
+    let test = on_main_after_a_drop_on_feature();
+    let mut git_repo = test.git_repo();
+    git_repo.prune_stale_journal().unwrap();
+    assert!(!git_repo.has_journal_entries().unwrap());
+    assert_eq!(undo_pin_count(&test), 0);
+}
+
+#[test]
+fn undo_stops_where_the_history_of_another_branch_begins() {
+    let test = on_main_after_a_drop_on_feature();
+    let tip = Oid::from(head_oid(&test));
+    let mut git_repo = test.git_repo();
+    assert_rebase_complete!(git_repo.drop_commit(&tip, &tip).unwrap());
+    expect_done(git_repo.undo().unwrap());
+    assert!(matches!(git_repo.undo().unwrap(), UndoOutcome::Empty));
+    assert_eq!(Oid::from(head_oid(&test)), tip);
+}
+
+/// As 4.0.0 wrote it.
+#[test]
+fn undo_history_that_does_not_name_its_branch_still_works() {
+    let test = on_main_after_a_drop_on_feature();
+    let path = test.repo.path().join("git-tailor/journal.json");
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    journal.as_object_mut().unwrap().remove("undo_branch");
+    std::fs::write(&path, journal.to_string()).unwrap();
+    expect_done(test.git_repo().undo().unwrap());
+}
