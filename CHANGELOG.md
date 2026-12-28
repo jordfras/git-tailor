@@ -36,6 +36,14 @@ The format is based on
   dropped the stash holding the other side. The conflict dialog explains why
   such a file has no markers and which version it holds, and pressing Enter a
   second time keeps it
+- A conflicting file changed again after `gt` had staged it, while other files
+  were still unresolved, is committed as it was last saved. The later change was
+  left out of the commit and overwritten on disk
+- A conflicting symlink to a directory can be resolved by pointing it elsewhere,
+  and a conflicting file that cannot be read no longer keeps the other files
+  unresolved
+- A conflict over a file that used to be a submodule stays unresolved until the
+  file is put in place, instead of being committed as a deletion
 
 
 ## [4.0.0] - 2026-11-25
