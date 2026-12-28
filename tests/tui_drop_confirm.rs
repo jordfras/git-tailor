@@ -21,7 +21,7 @@ use common::TuiTestHarness;
 use git_tailor::{
     Oid,
     app::{AppMode, AppState, PendingDrop},
-    repo::{ConflictState, Resume},
+    repo::{ConflictSide, ConflictState, Resume, UndecidedConflict, UnmarkedCause},
     views,
 };
 
@@ -111,6 +111,33 @@ fn test_drop_conflict_dialog_no_remaining() {
     let mut harness = TuiTestHarness::typical();
 
     let mut app = make_app_in_drop_conflict("abc123def456", vec![]);
+
+    insta::assert_debug_snapshot!(harness.render(|frame| {
+        views::commit_list::render(&mut app, frame);
+        views::conflict::render_conflict(&mut app, frame);
+    }));
+}
+
+#[test]
+fn test_drop_conflict_dialog_explains_files_without_markers() {
+    let mut harness = TuiTestHarness::new(80, 34);
+    let mut app = make_app_in_drop_conflict("abc123def456", vec![]);
+    let files = [
+        ("logo.png", UnmarkedCause::Binary, ConflictSide::Ours),
+        ("latest", UnmarkedCause::Symlink, ConflictSide::Theirs),
+        ("notes.txt", UnmarkedCause::OneSided, ConflictSide::Theirs),
+        ("old.txt", UnmarkedCause::OneSided, ConflictSide::Ours),
+    ];
+    if let AppMode::RebaseConflict(state) = &mut app.mode {
+        state.conflicting_files = files.iter().map(|(path, ..)| path.into()).collect();
+        state.still_unresolved = true;
+    }
+    let undecided = files.map(|(path, cause, on_disk)| UndecidedConflict {
+        path: path.into(),
+        cause,
+        on_disk,
+    });
+    app.undecided_files = Some(undecided.into());
 
     insta::assert_debug_snapshot!(harness.render(|frame| {
         views::commit_list::render(&mut app, frame);

@@ -388,6 +388,40 @@ fn autostash_conflict_continue_resolves_and_drops_stash() {
     assert_eq!(stash_count(&gitdir), 0);
 }
 
+/// A binary file gets no markers, so an untouched one looks resolved.
+#[test]
+fn autostash_conflict_continue_stays_on_an_untouched_binary_file() {
+    let test = common::TestRepo::new();
+    test.commit_file("f.bin", "\0base", "base");
+    let c1 = test.commit_file("f.bin", "\0committed", "c1");
+    test.write_file("f.bin", "\0dirty");
+    let gitdir = test.repo.path().to_path_buf();
+
+    let mut git_repo = test.git_repo();
+    git_repo.set_autostash(true);
+    git_repo.autostash_save().unwrap();
+    assert_rebase_complete!(
+        git_repo
+            .drop_commit(&Oid::from(c1), &Oid::from(c1))
+            .unwrap()
+    );
+    assert!(matches!(
+        git_repo.autostash_restore().unwrap(),
+        AutostashRestore::Conflict { .. }
+    ));
+
+    assert!(matches!(
+        git_repo.autostash_conflict_continue().unwrap(),
+        AutostashContinue::StillUnresolved { .. }
+    ));
+    assert_eq!(stash_count(&gitdir), 1, "the stash must be kept");
+
+    // The dialog says the rewritten commits' version is the one on disk.
+    let undecided = git_repo.undecided_conflicts().unwrap();
+    assert_eq!(undecided[0].on_disk, git_tailor::repo::ConflictSide::Ours);
+    assert_eq!(read_workdir(&test, "f.bin"), "\0base");
+}
+
 #[test]
 fn autostash_conflict_continue_stays_when_unresolved() {
     let test = common::TestRepo::new();

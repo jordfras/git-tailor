@@ -75,6 +75,10 @@ pub(crate) struct MockRepo {
     pub(crate) commit_diff: Option<CommitDiff>,
     /// Files reported by `read_conflicting_files`, for the conflict-tool tests.
     pub(crate) conflicting_files: Vec<std::path::PathBuf>,
+    /// What `undecided_conflicts` answers. While there are any of these or of
+    /// `conflicting_files`, continuing an auto-stash conflict leaves it
+    /// unresolved.
+    pub(crate) undecided_files: Vec<git_tailor::repo::UndecidedConflict>,
     /// What `default_branch` answers: where `origin/HEAD` points.
     pub(crate) origin_head: Option<String>,
     /// The full reference names `has_reference` finds.
@@ -206,6 +210,7 @@ impl Default for MockRepo {
             rebase_continue_err: false,
             commit_messages: std::collections::HashMap::new(),
             commit_diff: None,
+            undecided_files: Vec::new(),
             conflicting_files: Vec::new(),
             origin_head: None,
             references: Vec::new(),
@@ -297,6 +302,9 @@ impl RepoRead for MockRepo {
     }
     fn read_conflicting_files(&self) -> Vec<std::path::PathBuf> {
         self.conflicting_files.clone()
+    }
+    fn undecided_conflicts(&self) -> anyhow::Result<Vec<git_tailor::repo::UndecidedConflict>> {
+        Ok(self.undecided_files.clone())
     }
     fn default_branch(&self) -> anyhow::Result<Option<String>> {
         Ok(self.origin_head.clone())
@@ -545,7 +553,18 @@ impl RepoWrite for MockRepo {
     fn autostash_conflict_continue(
         &mut self,
     ) -> anyhow::Result<git_tailor::repo::AutostashContinue> {
-        Ok(git_tailor::repo::AutostashContinue::Resolved)
+        let undecided = self.undecided_files.iter().map(|file| file.path.clone());
+        let files: Vec<_> = self
+            .conflicting_files
+            .iter()
+            .cloned()
+            .chain(undecided)
+            .collect();
+        Ok(if files.is_empty() {
+            git_tailor::repo::AutostashContinue::Resolved
+        } else {
+            git_tailor::repo::AutostashContinue::StillUnresolved { files }
+        })
     }
     fn autostash_conflict_abort(&mut self) -> anyhow::Result<()> {
         Ok(())
@@ -667,5 +686,10 @@ impl RepoWrite for MockRepo {
     }
     fn auto_stage_resolved_conflicts(&mut self, _: &[std::path::PathBuf]) -> anyhow::Result<()> {
         unimplemented!()
+    }
+    fn keep_undecided_conflicts(&mut self, files: &[std::path::PathBuf]) -> anyhow::Result<()> {
+        self.undecided_files
+            .retain(|file| !files.contains(&file.path));
+        Ok(())
     }
 }

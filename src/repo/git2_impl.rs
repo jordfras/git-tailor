@@ -144,7 +144,9 @@ impl Git2Repo {
             .workdir()
             .ok_or_else(|| anyhow::anyhow!("repository has no working directory"))?;
 
-        if workdir.join(path).exists() {
+        // Not `exists`: it follows links, so a dangling one would be staged as
+        // deleted.
+        if workdir.join(path).symlink_metadata().is_ok() {
             // File is present — add it to clear conflict stages and create a
             // normal stage-0 entry.
             index
@@ -474,6 +476,10 @@ impl RepoWrite for Git2Repo {
 
     fn auto_stage_resolved_conflicts(&mut self, files: &[PathBuf]) -> Result<()> {
         conflict::auto_stage_resolved_conflicts(self, files)
+    }
+
+    fn keep_undecided_conflicts(&mut self, files: &[PathBuf]) -> Result<()> {
+        conflict::keep_undecided_conflicts(self, files)
     }
 
     fn squash_try_combine(

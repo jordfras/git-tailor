@@ -18,6 +18,7 @@ use super::dialog::{
     Dialog, DialogKind, TextRole, handle_dialog_scroll, inner_width, truncate_path_tail,
 };
 use crate::app::{AppAction, AppMode, AppState, KeyCommand};
+use crate::repo::ConflictState;
 use ratatui::{Frame, style::Color};
 
 /// Handle an action while in RecoverConfirm mode.
@@ -29,7 +30,12 @@ pub fn handle_recover_key(action: KeyCommand, app: &mut AppState) -> AppAction {
             if let AppMode::RecoverConfirm(state) =
                 std::mem::replace(&mut app.mode, AppMode::CommitList)
             {
-                app.enter_rebase_conflict(*state);
+                // Continuing has yet to be tried in this session, so one press of
+                // Enter must not count as the second.
+                app.enter_rebase_conflict(ConflictState {
+                    still_unresolved: false,
+                    ..*state
+                });
             }
             AppAction::Handled
         }

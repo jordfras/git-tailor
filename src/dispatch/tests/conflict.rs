@@ -309,3 +309,99 @@ fn stash_tool_finished_refreshes_stash_dialog_keeping_the_label() {
             .contains("Editor finished")
     );
 }
+
+fn undecided_binary(path: &str) -> git_tailor::repo::UndecidedConflict {
+    git_tailor::repo::UndecidedConflict {
+        path: path.into(),
+        cause: git_tailor::repo::UnmarkedCause::Binary,
+        on_disk: git_tailor::repo::ConflictSide::Ours,
+    }
+}
+
+fn app_in_stash_conflict() -> AppState {
+    AppState {
+        mode: AppMode::StashConflict(Box::default()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_the_second_continue_keeps_files_without_markers() {
+    let undecided = vec![undecided_binary("a.bin")];
+    let mut repo = MockRepo {
+        undecided_files: undecided.clone(),
+        ..MockRepo::default()
+    };
+    let mut app = app_in_stash_conflict();
+
+    load_undecided_files(&repo, &mut app);
+    assert_eq!(app.undecided_files.as_ref(), Some(&undecided));
+
+    handle_autostash_continue(&mut repo, &mut app).unwrap();
+    load_undecided_files(&repo, &mut app);
+    assert!(matches!(&app.mode, AppMode::StashConflict(state) if state.still_unresolved));
+    assert_eq!(app.undecided_files.as_ref(), Some(&undecided));
+    assert_eq!(repo.undecided_files, undecided, "nothing kept unasked");
+
+    handle_autostash_continue(&mut repo, &mut app).unwrap();
+    assert!(matches!(app.mode, AppMode::CommitList));
+}
+
+/// The question is at the top, so a dialog scrolled down would hide it.
+#[test]
+fn a_dialog_that_starts_asking_is_scrolled_to_the_top() {
+    let mut repo = MockRepo {
+        undecided_files: vec![undecided_binary("a.bin")],
+        ..MockRepo::default()
+    };
+    let mut app = app_in_stash_conflict();
+    app.dialog.offset = 5;
+    handle_autostash_continue(&mut repo, &mut app).unwrap();
+    assert_eq!(app.dialog.offset, 0);
+}
+
+/// The dialog has only said that conflicts are left. The question comes once
+/// the files with markers are out of the way.
+#[test]
+fn files_without_markers_are_not_kept_while_others_are_unresolved() {
+    let undecided = vec![undecided_binary("a.bin")];
+    let mut repo = MockRepo {
+        undecided_files: undecided.clone(),
+        conflicting_files: vec!["marked.txt".into()],
+        ..MockRepo::default()
+    };
+    let mut app = app_in_stash_conflict();
+    let mut press_enter = |repo: &mut MockRepo| {
+        load_undecided_files(repo, &mut app);
+        handle_autostash_continue(repo, &mut app).unwrap();
+        matches!(app.mode, AppMode::CommitList)
+    };
+
+    assert!(!press_enter(&mut repo));
+    assert!(!press_enter(&mut repo));
+    assert_eq!(repo.undecided_files, undecided);
+
+    repo.conflicting_files.clear();
+    assert!(
+        !press_enter(&mut repo),
+        "the question has not been shown yet"
+    );
+    assert_eq!(repo.undecided_files, undecided);
+    assert!(press_enter(&mut repo));
+}
+
+/// The answer would otherwise cover a file the user has just been working on.
+#[test]
+fn running_a_tool_withdraws_the_question() {
+    let mut repo = MockRepo::default();
+    let mut app = app_in_stash_conflict();
+    if let AppMode::StashConflict(state) = &mut app.mode {
+        state.still_unresolved = true;
+    }
+    app.undecided_files = Some(vec![undecided_binary("a.bin")]);
+
+    handle_run_stash_tool(&mut repo, &mut app, "Editor", Ok(ToolRun::Finished));
+
+    assert!(app.undecided_files.is_none(), "to be looked up again");
+    assert!(matches!(&app.mode, AppMode::StashConflict(state) if !state.still_unresolved));
+}

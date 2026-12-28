@@ -151,6 +151,9 @@ impl RepoRead for StubRepo {
     fn read_conflicting_files(&self) -> Vec<std::path::PathBuf> {
         unimplemented!()
     }
+    fn undecided_conflicts(&self) -> Result<Vec<git_tailor::repo::UndecidedConflict>> {
+        unimplemented!()
+    }
     fn root_commit_oid(&self) -> Result<Oid> {
         unimplemented!()
     }

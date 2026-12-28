@@ -21,7 +21,10 @@ use bstr::ByteSlice;
 
 use std::path::{Path, PathBuf};
 
-use super::super::{ConflictState, InProgress, RebaseOutcome, Resume};
+use super::super::{
+    ConflictSide, ConflictState, InProgress, RebaseOutcome, Resume, UndecidedConflict,
+    UnmarkedCause,
+};
 use super::Git2Repo;
 use super::cherry_pick::{ChainCtx, advance_and_finish};
 use super::commit_write::NewCommit;
@@ -40,11 +43,10 @@ pub(super) fn rebase_continue(repo: &mut Git2Repo, state: &ConflictState) -> Res
         // markers. Stay in RebaseConflict mode with a refreshed file
         // list so the dialog keeps the user informed rather than bailing
         // out and leaving the repo in a broken state.
-        return Ok(RebaseOutcome::Conflict(Box::new(ConflictState {
-            conflicting_files: collect_conflict_files(&repo.inner),
-            still_unresolved: true,
-            ..state.clone()
-        })));
+        let left = collect_conflict_files(&repo.inner);
+        return Ok(RebaseOutcome::Conflict(Box::new(
+            state.clone().with_files_left(left, true),
+        )));
     }
 
     let new_tree_oid = index.write_tree()?;
@@ -215,20 +217,174 @@ pub(super) fn auto_stage_resolved_conflicts(repo: &mut Git2Repo, files: &[PathBu
         .ok_or_else(|| anyhow::anyhow!("repository has no working directory"))?
         .to_path_buf();
 
-    for path in files {
-        let full_path = workdir.join(path);
-        if !full_path.exists() {
-            // File was deleted — stage the deletion to clear conflict entries.
-            repo.stage_file(path)?;
-            continue;
+    let undecided = undecided_conflicts(repo)?;
+    let is_undecided = |path: &PathBuf| undecided.iter().any(|file| file.path == *path);
+    let unwritten = unwritten_conflicts(repo)?;
+    // One file that cannot be read must not keep the others from being staged.
+    let mut result = Ok(());
+    for path in files.iter().filter(|path| !is_undecided(path)) {
+        result = result.and(stage_if_resolved(repo, &workdir, path, &unwritten));
+    }
+    result
+}
+
+/// `unwritten` are the conflicts whose file is missing without anyone having
+/// deleted it.
+fn stage_if_resolved(
+    repo: &mut Git2Repo,
+    workdir: &Path,
+    path: &Path,
+    unwritten: &[PathBuf],
+) -> Result<()> {
+    let full_path = workdir.join(path);
+    // Not `metadata`: a link is staged as itself, whatever it points at.
+    let resolved = match std::fs::symlink_metadata(&full_path) {
+        // Deleted, which staging records.
+        Err(_) => !unwritten.iter().any(|missing| missing == path),
+        Ok(on_disk) if on_disk.is_symlink() => true,
+        // Neither a submodule nor a directory in the file's place says whether
+        // anyone has looked at it. Only staging it by hand settles it.
+        Ok(on_disk) if on_disk.is_dir() => false,
+        Ok(_) => {
+            let content = std::fs::read(&full_path).with_context(|| {
+                format!("failed to read '{}' from working tree", path.display())
+            })?;
+            !has_conflict_markers(&content)
         }
-        let content = std::fs::read(&full_path)
-            .with_context(|| format!("failed to read '{}' from working tree", path.display()))?;
-        if !has_conflict_markers(&content) {
-            repo.stage_file(path)?;
+    };
+    if resolved {
+        repo.stage_file(path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn undecided_conflicts(repo: &Git2Repo) -> Result<Vec<UndecidedConflict>> {
+    let mut index = repo.inner.index()?;
+    index.read(true)?;
+    let mut undecided = Vec::new();
+    for conflict in index.conflicts()? {
+        let conflict = conflict?;
+        let Some((cause, on_disk)) = side_written_whole(repo, &conflict)? else {
+            continue;
+        };
+        let written = match on_disk {
+            ConflictSide::Ours => &conflict.our,
+            ConflictSide::Theirs => &conflict.their,
+        };
+        if let Some(written) = written
+            && is_on_disk_as_written(repo, written)?
+        {
+            undecided.push(UndecidedConflict {
+                path: crate::domain::bytes_to_path(&written.path),
+                cause,
+                on_disk,
+            });
+        }
+    }
+    Ok(undecided)
+}
+
+pub(super) fn keep_undecided_conflicts(repo: &mut Git2Repo, files: &[PathBuf]) -> Result<()> {
+    for undecided in undecided_conflicts(repo)? {
+        if files.contains(&undecided.path) {
+            repo.stage_file(&undecided.path)?;
         }
     }
     Ok(())
+}
+
+const LINK_MODE: u32 = 0o120000;
+const SUBMODULE_MODE: u32 = 0o160000;
+
+/// Whether libgit2 left the conflict out of the working tree, as it does when a
+/// submodule is involved. A file only one side has is written all the same,
+/// unless it is the submodule.
+fn is_unwritten(conflict: &git2::IndexConflict) -> bool {
+    let is_submodule =
+        |side: &Option<git2::IndexEntry>| side.as_ref().is_some_and(|s| s.mode == SUBMODULE_MODE);
+    is_submodule(&conflict.our)
+        || is_submodule(&conflict.their)
+        || (is_submodule(&conflict.ancestor) && conflict.our.is_some() && conflict.their.is_some())
+}
+
+/// The conflicted paths that were never written to the working tree.
+fn unwritten_conflicts(repo: &Git2Repo) -> Result<Vec<PathBuf>> {
+    let mut index = repo.inner.index()?;
+    index.read(true)?;
+    let mut unwritten = Vec::new();
+    for conflict in index.conflicts()? {
+        let conflict = conflict?;
+        if is_unwritten(&conflict)
+            && let Some(side) = conflict.our.or(conflict.their)
+        {
+            unwritten.push(crate::domain::bytes_to_path(&side.path));
+        }
+    }
+    Ok(unwritten)
+}
+
+/// Why libgit2 could not mark a conflict in the file, and the side its checkout
+/// wrote to the working tree instead. `None` when it wrote markers or nothing.
+///
+/// Follows `checkout_create_conflicts` in libgit2's `checkout.c`.
+fn side_written_whole(
+    repo: &Git2Repo,
+    conflict: &git2::IndexConflict,
+) -> Result<Option<(UnmarkedCause, ConflictSide)>> {
+    use ConflictSide::{Ours, Theirs};
+    use UnmarkedCause::{Binary, OneSided, Symlink};
+
+    if is_unwritten(conflict) {
+        return Ok(None);
+    }
+    let is = |side: &Option<git2::IndexEntry>, mode| side.as_ref().is_some_and(|s| s.mode == mode);
+    let (ours, theirs) = (&conflict.our, &conflict.their);
+    match (ours, theirs) {
+        (None, None) => return Ok(None),
+        (Some(_), None) => return Ok(Some((OneSided, Ours))),
+        (None, Some(_)) => return Ok(Some((OneSided, Theirs))),
+        (Some(_), Some(_)) => {}
+    }
+    match (is(ours, LINK_MODE), is(theirs, LINK_MODE)) {
+        (true, false) => return Ok(Some((Symlink, Theirs))),
+        (_, true) => return Ok(Some((Symlink, Ours))),
+        (false, false) => {}
+    }
+    for side in [&conflict.ancestor, ours, theirs].into_iter().flatten() {
+        if repo.inner.find_blob(side.id)?.is_binary() {
+            return Ok(Some((Binary, Ours)));
+        }
+    }
+    Ok(None)
+}
+
+fn is_on_disk_as_written(repo: &Git2Repo, written: &git2::IndexEntry) -> Result<bool> {
+    let path = crate::domain::bytes_to_path(&written.path);
+    let full_path = repo
+        .inner
+        .workdir()
+        .ok_or_else(|| anyhow::anyhow!("repository has no working directory"))?
+        .join(&path);
+    let Ok(on_disk) = std::fs::symlink_metadata(&full_path) else {
+        return Ok(false);
+    };
+    if on_disk.is_symlink() {
+        let target = std::fs::read_link(&full_path)
+            .with_context(|| format!("failed to read the link '{}'", path.display()))?;
+        return Ok(written.mode == LINK_MODE
+            && repo.inner.find_blob(written.id)?.content()
+                == crate::domain::path_to_bytes(&target));
+    }
+    if !on_disk.is_file() {
+        return Ok(false);
+    }
+    // Hashed as staging would, which undoes the line ending conversion and any
+    // other filter the checkout applied. A file that cannot be read is left for
+    // staging to report, so that it does not hide the other conflicts.
+    Ok(repo
+        .inner
+        .blob_path(&full_path)
+        .is_ok_and(|hashed| hashed == written.id))
 }
 
 /// Whether a line opens or closes a conflict. Only at the start of a line: a

@@ -94,6 +94,39 @@ pub(crate) fn refuse_resume(
     }
 }
 
+/// Keep the files without markers as they are, if that is what the dialog over
+/// `files` was asking.
+fn keep_confirmed_files(
+    git_repo: &mut impl GitRepo,
+    app: &mut AppState,
+    still_unresolved: bool,
+    files: &[std::path::PathBuf],
+) {
+    if !app.asks_to_keep_undecided(still_unresolved, files) {
+        return;
+    }
+    if let Err(e) = git_repo.keep_undecided_conflicts(files) {
+        app.set_error_message(format!("Could not keep the files as they are: {e:#}"));
+    }
+}
+
+/// Look up the files the open conflict dialog has to explain, unless that is
+/// done. Called before each frame, since a conflict can open from anywhere.
+pub(crate) fn load_undecided_files(git_repo: &impl GitRepo, app: &mut AppState) {
+    let in_conflict = matches!(
+        app.mode,
+        AppMode::RebaseConflict(_) | AppMode::StashConflict(_)
+    );
+    if !in_conflict || app.undecided_files.is_some() {
+        return;
+    }
+    let files = git_repo.undecided_conflicts().unwrap_or_else(|e| {
+        app.set_error_message(format!("Could not check the conflicted files: {e:#}"));
+        Vec::new()
+    });
+    app.undecided_files = Some(files);
+}
+
 pub(crate) fn handle_rebase_continue(
     git_repo: &mut impl GitRepo,
     app: &mut AppState,
@@ -105,18 +138,20 @@ pub(crate) fn handle_rebase_continue(
     let Some(state) = refuse_resume(git_repo, app, state) else {
         return Ok(LoopAction::Continue);
     };
+    keep_confirmed_files(
+        git_repo,
+        app,
+        state.still_unresolved,
+        &state.conflicting_files,
+    );
     let is_autofixup = state.autofixup_context.is_some();
-    let _ = git_repo.auto_stage_resolved_conflicts(&state.conflicting_files);
+    let _ = git_repo.auto_stage_resolved_conflicts(&state.files_to_stage());
     if let Resume::Squash(ref ctx) = state.resume {
         let original_oid = state.original_branch_oid.clone();
         let ctx_clone = ctx.clone();
         let conflict_files = git_repo.read_conflicting_files();
         if !conflict_files.is_empty() {
-            app.enter_rebase_conflict(git_tailor::repo::ConflictState {
-                conflicting_files: conflict_files,
-                still_unresolved: true,
-                ..state
-            });
+            app.enter_rebase_conflict(state.with_files_left(conflict_files, true));
             return Ok(LoopAction::Continue);
         }
         // An autofixup batch never pauses for interactive editing per pair
@@ -184,14 +219,7 @@ pub(crate) fn handle_rebase_continue(
             result,
         ));
     }
-    // A carry conflict finishes the fold it belongs to, not a commit: the
-    // rewrite landed before the dialog opened, and what the user just resolved
-    // is where the other row's changes ended up. An autofixup finishes its batch.
-    let success_msg = if state.is_carry_conflict() || is_autofixup {
-        format!("{} complete", state.operation_label)
-    } else {
-        format!("Commit {} complete", state.operation_label.to_lowercase())
-    };
+    let success_msg = continued_message(&state);
     let outcome = git_repo.rebase_continue(&state);
     let result = handle_resume_outcome(git_repo, app, outcome, &success_msg, &state, None);
     Ok(apply_pending_autofixup_selection(
@@ -199,6 +227,19 @@ pub(crate) fn handle_rebase_continue(
         is_autofixup,
         result,
     ))
+}
+
+/// What to report once `state` has been continued to its end.
+///
+/// A carry conflict finishes the fold it belongs to, not a commit: the rewrite
+/// landed before the dialog opened, and what the user just resolved is where the
+/// other row's changes ended up. An autofixup finishes its batch.
+fn continued_message(state: &ConflictState) -> String {
+    if state.is_carry_conflict() || state.autofixup_context.is_some() {
+        format!("{} complete", state.operation_label)
+    } else {
+        format!("Commit {} complete", state.operation_label.to_lowercase())
+    }
 }
 
 /// Outcome of running an external conflict-resolution tool.
@@ -261,6 +302,8 @@ fn finish_conflict_tool(
     outcome: Result<ToolRun>,
     build_mode: impl FnOnce(Vec<std::path::PathBuf>) -> AppMode,
 ) -> LoopAction {
+    // Even a tool that failed may have changed them.
+    app.undecided_files = None;
     match outcome {
         Ok(ToolRun::Finished) => {
             let new_files = git_repo.read_conflicting_files();
@@ -310,11 +353,7 @@ pub(crate) fn handle_run_conflict_tool(
     outcome: Result<ToolRun>,
 ) -> LoopAction {
     finish_conflict_tool(git_repo, app, tool_name, outcome, |new_files| {
-        AppMode::RebaseConflict(Box::new(ConflictState {
-            conflicting_files: new_files,
-            still_unresolved: false,
-            ..conflict_state
-        }))
+        AppMode::RebaseConflict(Box::new(conflict_state.with_files_left(new_files, false)))
     })
 }
 
@@ -345,22 +384,27 @@ pub(crate) fn handle_autostash_continue(
     git_repo: &mut impl GitRepo,
     app: &mut AppState,
 ) -> Result<LoopAction> {
-    let operation_label = match &app.mode {
-        AppMode::StashConflict(s) => s.operation_label.clone(),
-        _ => String::new(),
+    let StashConflictState {
+        operation_label,
+        conflicting_files,
+        still_unresolved,
+    } = match &app.mode {
+        AppMode::StashConflict(state) => state.as_ref().clone(),
+        _ => StashConflictState::default(),
     };
+    keep_confirmed_files(git_repo, app, still_unresolved, &conflicting_files);
     match git_repo.autostash_conflict_continue() {
         Ok(AutostashContinue::Resolved) => {
             app.mode = AppMode::CommitList;
-            app.set_success_message("Auto-stashed changes restored");
+            app.set_success_message("Auto-stash conflict resolved");
             Ok(LoopAction::ReloadPreserving)
         }
         Ok(AutostashContinue::StillUnresolved { files }) => {
-            app.mode = AppMode::StashConflict(Box::new(StashConflictState {
+            app.enter_stash_conflict(StashConflictState {
                 operation_label,
                 conflicting_files: files,
                 still_unresolved: true,
-            }));
+            });
             Ok(LoopAction::Continue)
         }
         Err(e) => {

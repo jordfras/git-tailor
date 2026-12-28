@@ -73,6 +73,7 @@ const BORDER_HEIGHT: u16 = 2;
 
 use crate::app::{AppState, KeyCommand, ScrollState};
 use crate::repo::ConflictState;
+use crate::repo::{ConflictSide, UndecidedConflict, UnmarkedCause};
 use crate::views::palette::Colors;
 use ratatui::{
     Frame,
@@ -203,13 +204,95 @@ pub struct ConflictView<'a> {
     pub files: &'a [std::path::PathBuf],
     /// Markers remain after the user said they were done.
     pub still_unresolved: bool,
+    /// What the two sides of the conflict are, to someone reading the dialog.
+    pub sides: SideNames,
     /// An attempt to finish the conflict failed. The markers are already
     /// resolved in this state, so a merge tool or editor has nothing to open.
     pub resume_failed: bool,
 }
 
-/// Append the shared conflict-dialog tail to `dialog` — the list of conflicting
-/// files, the "still unresolved" warning, and the `Enter`/`m`/`e`/`Esc`
+/// Names for the sides of a conflict, fit to follow "from" or "in".
+pub struct SideNames {
+    pub ours: String,
+    pub theirs: String,
+}
+
+impl SideNames {
+    /// Why `file` has no markers, whose version it is, and what the choice is.
+    fn explain(&self, file: &UndecidedConflict) -> String {
+        let (kept, lost) = match file.on_disk {
+            ConflictSide::Ours => (&self.ours, &self.theirs),
+            ConflictSide::Theirs => (&self.theirs, &self.ours),
+        };
+        let kind = match file.cause {
+            UnmarkedCause::Binary => "Binary file",
+            UnmarkedCause::Symlink => "Symbolic link",
+            UnmarkedCause::OneSided => {
+                return format!("Exists in {kept} but not in {lost}. Keep it, or delete it.");
+            }
+        };
+        format!(
+            "{kind}, so it has no markers. This is the version from {kept}; replace it to use the one from {lost}."
+        )
+    }
+}
+
+/// List the conflicting files: first those the dialog asks about, each
+/// explained, then those with markers.
+fn push_conflicting_files(
+    mut dialog: Dialog,
+    conflict: &ConflictView<'_>,
+    undecided: &[UndecidedConflict],
+    iw: usize,
+) -> Dialog {
+    // Re-stringified every frame rather than cached: truncated to the current
+    // frame width, which a resize changes.
+    let name = |path: &std::path::Path| truncate_path_tail(&path.display().to_string(), iw);
+    dialog = dialog
+        .blank()
+        .styled_line("Conflicting files:", TextRole::Highlight);
+    // All of them, however many: pressing Enter again accepts them.
+    for file in undecided {
+        dialog = dialog
+            .styled_line(name(&file.path), TextRole::Danger)
+            .wrapped_indent(
+                &format!("   {}", conflict.sides.explain(file)),
+                iw.saturating_sub(1),
+            );
+    }
+
+    const MAX_MARKED: usize = 5;
+    let marked: Vec<_> = conflict
+        .files
+        .iter()
+        .filter(|path| undecided.iter().all(|file| file.path != **path))
+        .collect();
+    for path in marked.iter().take(MAX_MARKED) {
+        dialog = dialog.styled_line(name(path), TextRole::Danger);
+    }
+    let extra = marked.len().saturating_sub(MAX_MARKED);
+    if extra > 0 {
+        dialog = dialog.styled_line(format!("... {extra} more"), TextRole::Muted);
+    }
+    dialog
+}
+
+/// Why continuing came back to the dialog, if it did.
+fn unresolved_warning(app: &AppState, conflict: &ConflictView<'_>) -> Option<&'static str> {
+    if app.asks_to_keep_undecided(conflict.still_unresolved, conflict.files) {
+        Some(
+            " ! Not decided yet: change or delete the files explained below, or \
+             press Enter again to keep them as they are",
+        )
+    } else if conflict.still_unresolved {
+        Some(" ! Still unresolved — fix all conflicts below before continuing")
+    } else {
+        None
+    }
+}
+
+/// Append the shared conflict-dialog tail to `dialog` — the "still unresolved"
+/// warning, the list of conflicting files, and the `Enter`/`m`/`e`/`Esc`
 /// instructions — then render it under `title`.
 ///
 /// Shared by the rebase-conflict and auto-stash-conflict dialogs so the two look
@@ -223,48 +306,23 @@ pub fn render_conflict_dialog(
     preferred_width: u16,
     title: &str,
 ) {
-    let ConflictView {
-        files: conflicting_files,
-        still_unresolved,
-        resume_failed,
-    } = conflict;
     let iw = inner_width(preferred_width, frame.area().width);
-    if !conflicting_files.is_empty() && !resume_failed {
+    let undecided = app.undecided_files.as_deref().unwrap_or_default();
+    // Above the files, which may push whatever follows them off the screen.
+    if let Some(warning) = unresolved_warning(app, &conflict) {
         dialog = dialog
             .blank()
-            .styled_line("Conflicting files:", TextRole::Highlight);
-        // Re-stringified every frame rather than cached: capped at MAX_FILES
-        // and truncated to the current frame width below, which a resize
-        // changes, so there is nothing width-independent worth caching here.
-        const MAX_FILES: usize = 5;
-        let shown = conflicting_files.len().min(MAX_FILES);
-        for path in &conflicting_files[..shown] {
-            dialog = dialog.styled_line(
-                truncate_path_tail(&path.display().to_string(), iw),
-                TextRole::Danger,
-            );
-        }
-        let extra = conflicting_files.len().saturating_sub(MAX_FILES);
-        if extra > 0 {
-            dialog = dialog.styled_line(format!("... {extra} more"), TextRole::Muted);
-        }
+            .wrapped_styled_bold(warning, iw, TextRole::Danger);
     }
-
+    if !conflict.files.is_empty() && !conflict.resume_failed {
+        dialog = push_conflicting_files(dialog, &conflict, undecided, iw);
+    }
     dialog = dialog.blank();
-    if still_unresolved {
-        dialog = dialog
-            .wrapped_styled_bold(
-                " ! Still unresolved — fix all conflicts above before continuing",
-                iw,
-                TextRole::Danger,
-            )
-            .blank();
-    }
     // A failed resume got past the markers — `read_conflicting_files` was empty,
     // which is why it tried to finish at all — so a merge tool or editor would
     // open over nothing. What is left is retrying once whatever blocked it is
     // cleared, or giving up.
-    let instructions: &[(&str, Color, &str)] = if resume_failed {
+    let instructions: &[(&str, Color, &str)] = if conflict.resume_failed {
         &[
             ("Enter", Color::Green, "Try again"),
             ("Esc", Color::Red, "Abort"),
@@ -575,14 +633,26 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// as a hanging indent on all continuation lines so wrapped text stays
 /// visually grouped under its first line.
 fn wrap_text_indent(text: &str, width: usize) -> Vec<String> {
-    let indent: String = text.chars().take_while(|c| *c == ' ').collect();
-    let chunks = wrap_text(text, width);
-    if chunks.len() <= 1 || indent.is_empty() {
-        return chunks;
+    let unindented = text.trim_start_matches(' ');
+    let indent = &text[..text.len() - unindented.len()];
+    wrap_text(unindented, width.saturating_sub(indent.len()))
+        .into_iter()
+        .map(|chunk| format!("{indent}{chunk}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_indented_text_wraps_within_the_width() {
+        assert_eq!(
+            wrap_text_indent("  aaa bbb ccc ddd", 10),
+            ["  aaa bbb", "  ccc ddd"]
+        );
+        for line in wrap_text_indent("   one two three four five six", 11) {
+            assert!(line.len() <= 11, "{line:?}");
+        }
     }
-    let mut result = vec![chunks[0].clone()];
-    for chunk in &chunks[1..] {
-        result.push(format!("{indent}{chunk}"));
-    }
-    result
 }

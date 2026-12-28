@@ -150,6 +150,10 @@ fn a_squash_resolved_across_a_rename_leaves_no_old_name_behind() {
     git_repo
         .auto_stage_resolved_conflicts(&state.conflicting_files)
         .unwrap();
+    // `foo.txt` is as the conflict left it, so keeping it has to be confirmed.
+    git_repo
+        .keep_undecided_conflicts(&state.conflicting_files)
+        .unwrap();
     let Resume::Squash(ctx) = &state.resume else {
         panic!("expected a squash-tree conflict, got {:?}", state.resume);
     };
