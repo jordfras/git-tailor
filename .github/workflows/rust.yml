@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ "main" ]
 
+# A new push to a pull request replaces the run of the one before it. A run on
+# main gets a group of its own, so every merge is tested to the end.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -43,6 +49,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v5
+    # The dependencies, libgit2 among them, rarely change between runs.
+    - uses: Swatinem/rust-cache@v2
     - name: Clippy
       run: cargo clippy --workspace --all-targets -- -D warnings --verbose
     - name: Install nextest
