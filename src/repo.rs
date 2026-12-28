@@ -688,13 +688,21 @@ pub trait RepoRead {
     /// a branch and a working tree it has nothing to do with.
     fn interrupted_elsewhere(&self) -> Result<Option<InterruptedElsewhere>>;
 
-    /// Refuse to start an operation while another branch's is waiting: the
-    /// journal holds one, and recording a second would lose the first.
-    fn refuse_if_interrupted_elsewhere(&self) -> Result<()> {
-        match self.interrupted_elsewhere()? {
-            Some(waiting) => anyhow::bail!("{waiting}"),
-            None => Ok(()),
+    /// Whether the journal holds an edit. Outside the edit itself, that is one
+    /// startup recovery could not abort.
+    fn has_unfinished_edit(&self) -> Result<bool>;
+
+    /// Refuse to start an operation while an interrupted one is waiting to be
+    /// recovered: the journal holds one, and recording a second would lose the
+    /// first.
+    fn refuse_if_interrupted(&self) -> Result<()> {
+        if let Some(waiting) = self.interrupted_elsewhere()? {
+            anyhow::bail!("{waiting}");
         }
+        if self.has_unfinished_edit()? {
+            anyhow::bail!("Interrupted edit not recovered: set your changes aside and restart gt");
+        }
+        Ok(())
     }
 }
 

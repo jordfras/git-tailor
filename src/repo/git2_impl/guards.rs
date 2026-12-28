@@ -210,8 +210,8 @@ impl Git2Repo {
     pub(super) fn refuse_if_cannot_start(&self, head_oid: &Oid) -> Result<()> {
         self.refuse_if_branch_moved(head_oid)?;
         // An unreadable journal is for `refuse_if_journal_unusable` to refuse.
-        if let Ok(Some(waiting)) = self.interrupted_elsewhere() {
-            anyhow::bail!("{waiting}");
+        if self.refuse_if_journal_unusable().is_ok() {
+            self.refuse_if_interrupted()?;
         }
         self.refuse_if_uncommittable(crate::repo::Authorship::Kept)
     }

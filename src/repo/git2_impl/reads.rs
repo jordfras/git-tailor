@@ -251,6 +251,13 @@ impl RepoRead for Git2Repo {
     fn interrupted_elsewhere(&self) -> Result<Option<crate::repo::InterruptedElsewhere>> {
         self.find_interrupted_elsewhere()
     }
+
+    fn has_unfinished_edit(&self) -> Result<bool> {
+        Ok(matches!(
+            journal::in_progress(self)?,
+            Some(crate::repo::InProgress::Edit(_))
+        ))
+    }
 }
 
 /// Resolve our hex-string `Oid` to the `git2::Oid` of the object it names.

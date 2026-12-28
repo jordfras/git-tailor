@@ -147,7 +147,7 @@ macro_rules! refuse_unrecordable_or_bail {
     ($git_repo:expr, $app:expr) => {
         if let Err(e) = $git_repo
             .refuse_if_journal_unusable()
-            .and_then(|()| $git_repo.refuse_if_interrupted_elsewhere())
+            .and_then(|()| $git_repo.refuse_if_interrupted())
         {
             $app.set_error_message(format!("{e:#}"));
             return Ok(LoopAction::Proceed);
@@ -166,7 +166,7 @@ macro_rules! refuse_uncommittable_or_bail {
     ($git_repo:expr, $app:expr, $authorship:expr) => {
         if let Err(e) = $git_repo
             .refuse_if_cannot_commit($authorship)
-            .and_then(|()| $git_repo.refuse_if_interrupted_elsewhere())
+            .and_then(|()| $git_repo.refuse_if_interrupted())
         {
             $app.set_error_message(format!("{e:#}"));
             return Ok(LoopAction::Proceed);

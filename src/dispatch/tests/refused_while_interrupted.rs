@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! See `RepoRead::refuse_if_interrupted_elsewhere`: refused before anything is
+//! See `RepoRead::refuse_if_interrupted`: refused before anything is
 //! stashed.
 
 use super::*;
 use crate::dispatch::staging::handle_stage_all;
-use git_tailor::repo::InterruptedElsewhere;
+use git_tailor::repo::{EditInProgress, InProgress, InterruptedElsewhere};
 
 fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
     let mut repo = MockRepo {
@@ -32,6 +32,19 @@ fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
     assert_eq!(repo.autostash_save_calls.get(), 0, "nothing may be stashed");
     let message = app.status.message.as_deref().unwrap_or_default();
     assert!(message.contains("waiting on feature"), "{message:?}");
+}
+
+#[test]
+fn an_edit_that_was_not_recovered_refuses_too() {
+    let mut repo = MockRepo {
+        journal: Some(InProgress::Edit(EditInProgress::default())),
+        ..MockRepo::default()
+    };
+    let mut app = app_on_branch();
+    handle_execute_drop(&mut repo, &mut app, oid_repeating('c'), oid_repeating('a')).unwrap();
+    assert_eq!(repo.autostash_save_calls.get(), 0, "nothing may be stashed");
+    let message = app.status.message.as_deref().unwrap_or_default();
+    assert!(message.contains("edit not recovered"), "{message:?}");
 }
 
 #[test]

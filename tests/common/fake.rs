@@ -196,6 +196,9 @@ impl RepoRead for StubRepo {
     fn has_journal_entries(&self) -> Result<bool> {
         unimplemented!()
     }
+    fn has_unfinished_edit(&self) -> Result<bool> {
+        unimplemented!()
+    }
     fn interrupted_elsewhere(&self) -> Result<Option<git_tailor::repo::InterruptedElsewhere>> {
         unimplemented!()
     }

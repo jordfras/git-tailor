@@ -376,7 +376,7 @@ pub(super) fn prepare_source(
     };
     if let Err(e) = git_repo
         .refuse_if_cannot_commit(git_tailor::repo::Authorship::Kept)
-        .and_then(|()| git_repo.refuse_if_interrupted_elsewhere())
+        .and_then(|()| git_repo.refuse_if_interrupted())
     {
         app.set_error_message(format!("{e:#}"));
         return Ok(None);

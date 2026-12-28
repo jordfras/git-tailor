@@ -381,6 +381,13 @@ impl RepoRead for MockRepo {
     ) -> anyhow::Result<Option<git_tailor::repo::InterruptedElsewhere>> {
         Ok(self.elsewhere.clone())
     }
+
+    fn has_unfinished_edit(&self) -> anyhow::Result<bool> {
+        Ok(matches!(
+            self.journal,
+            Some(git_tailor::repo::InProgress::Edit(_))
+        ))
+    }
 }
 
 impl RepoWrite for MockRepo {
