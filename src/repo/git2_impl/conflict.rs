@@ -220,18 +220,33 @@ pub(super) fn auto_stage_resolved_conflicts(repo: &mut Git2Repo, files: &[PathBu
 
     let undecided = undecided_conflicts(repo)?;
     let is_undecided = |path: &PathBuf| undecided.iter().any(|file| file.path == *path);
+    // One file that cannot be read must not keep the others from being staged.
+    let mut result = Ok(());
     for path in files.iter().filter(|path| !is_undecided(path)) {
-        let full_path = workdir.join(path);
-        if !full_path.exists() {
-            // File was deleted — stage the deletion to clear conflict entries.
-            repo.stage_file(path)?;
-            continue;
+        result = result.and(stage_if_resolved(repo, &workdir, path));
+    }
+    result
+}
+
+fn stage_if_resolved(repo: &mut Git2Repo, workdir: &Path, path: &Path) -> Result<()> {
+    let full_path = workdir.join(path);
+    // Not `metadata`: a link is staged as itself, whatever it points at.
+    let resolved = match std::fs::symlink_metadata(&full_path) {
+        // Deleted, which staging records.
+        Err(_) => true,
+        Ok(on_disk) if on_disk.is_symlink() => true,
+        // Neither a submodule nor a directory in the file's place says whether
+        // anyone has looked at it. Only staging it by hand settles it.
+        Ok(on_disk) if on_disk.is_dir() => false,
+        Ok(_) => {
+            let content = std::fs::read(&full_path).with_context(|| {
+                format!("failed to read '{}' from working tree", path.display())
+            })?;
+            !has_conflict_markers(&content)
         }
-        let content = std::fs::read(&full_path)
-            .with_context(|| format!("failed to read '{}' from working tree", path.display()))?;
-        if !has_conflict_markers(&content) {
-            repo.stage_file(path)?;
-        }
+    };
+    if resolved {
+        repo.stage_file(path)?;
     }
     Ok(())
 }
@@ -330,12 +345,12 @@ fn is_on_disk_as_written(repo: &Git2Repo, written: &git2::IndexEntry) -> Result<
         return Ok(false);
     }
     // Hashed as staging would, which undoes the line ending conversion and any
-    // other filter the checkout applied.
-    let hashed = repo
+    // other filter the checkout applied. A file that cannot be read is left for
+    // staging to report, so that it does not hide the other conflicts.
+    Ok(repo
         .inner
         .blob_path(&full_path)
-        .with_context(|| format!("failed to read '{}' from working tree", path.display()))?;
-    Ok(hashed == written.id)
+        .is_ok_and(|hashed| hashed == written.id))
 }
 
 /// Whether a line opens or closes a conflict. Only at the start of a line: a
