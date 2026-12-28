@@ -86,8 +86,8 @@ fn way_back(discarded: &DiscardedOperation) -> String {
              git log {original_tip}"
         ),
         RestoreAdvice::RecreateBranch => format!(
-            "Discarded an interrupted {operation} on {branch}, which no longer exists. \
-             To bring it back as it was before:\n    \
+            "Discarded an interrupted {operation} on {branch}, which has been deleted or \
+             renamed. To have {branch} back as it was before:\n    \
              git branch {branch} {original_tip}"
         ),
     }

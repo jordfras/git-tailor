@@ -18,7 +18,9 @@
 use anyhow::Result;
 use bstr::ByteSlice;
 use git_tailor::app::{AppMode, AppState};
-use git_tailor::repo::{AutostashContinue, ConflictState, GitRepo, Resume, StashConflictState};
+use git_tailor::repo::{
+    AutostashContinue, BranchStatus, ConflictState, GitRepo, Resume, StashConflictState,
+};
 use git_tailor::{editor, mergetool};
 
 use crate::dispatch::autofixup::apply_pending_autofixup_selection;
@@ -76,7 +78,12 @@ pub(crate) fn settle_before_force_quit(git_repo: &mut impl GitRepo, app: &AppSta
         let _ = git_repo.rebase_abort(state);
     }
     // One still to be recovered needs its auto-stash then, on its own branch.
-    if matches!(git_repo.interrupted_operation(), Ok(None)) {
+    let to_be_recovered = match git_repo.interrupted_operation() {
+        Ok(Some(operation)) => operation.branch_status != BranchStatus::MovedOn,
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    if !to_be_recovered {
         let _ = git_repo.autostash_restore();
     }
 }

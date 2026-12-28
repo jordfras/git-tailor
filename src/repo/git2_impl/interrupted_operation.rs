@@ -37,25 +37,25 @@ pub(super) fn find_interrupted_operation(repo: &Git2Repo) -> Result<Option<Inter
 
 fn branch_status(repo: &Git2Repo, record: &InProgress) -> Result<BranchStatus> {
     let branch = record.branch_refname();
-    let as_left = match record {
+    let Some(tip) = branch_tip(repo, branch) else {
+        return Ok(BranchStatus::Missing);
+    };
+    let tip = Oid::from(tip);
+    let moved_on = match record {
         // The user moves the branch in an edit's shell.
-        InProgress::Edit(_) => true,
-        InProgress::Conflict(state) => is_branch_at(repo, branch, &state.new_tip_oid),
-        InProgress::WorktreeSquash(fold) => is_branch_at(repo, branch, &fold.temp_oid),
+        InProgress::Edit(_) => false,
+        InProgress::Conflict(state) => tip != state.new_tip_oid,
+        InProgress::WorktreeSquash(fold) => tip != fold.temp_oid,
     };
     // They may also leave HEAD detached there, which is still the edit.
     let detached_edit = matches!(record, InProgress::Edit(_)) && repo.inner.head_detached()?;
-    Ok(if !as_left {
+    Ok(if moved_on {
         BranchStatus::MovedOn
     } else if detached_edit || repo.refuse_if_branch_switched(branch).is_ok() {
         BranchStatus::CheckedOut
     } else {
         BranchStatus::NotCheckedOut
     })
-}
-
-fn is_branch_at(repo: &Git2Repo, branch: &str, tip: &Oid) -> bool {
-    branch_tip(repo, branch).is_some_and(|at| Oid::from(at) == *tip)
 }
 
 /// Where `branch` is. An empty name, in a record from before it was tracked,
@@ -102,10 +102,15 @@ fn restore_advice(
     if !is_on_fold_commit(record, tip) && contains_commit(repo, tip, original_tip) {
         return None;
     }
-    Some(match branch_status(repo, record).ok()? {
-        BranchStatus::MovedOn => RestoreAdvice::CompareFirst,
-        BranchStatus::Missing => RestoreAdvice::RecreateBranch,
-        BranchStatus::CheckedOut | BranchStatus::NotCheckedOut => RestoreAdvice::ResetBranch,
+    let as_left = match record {
+        // Anything else is commits made in its shell.
+        InProgress::Edit(edit) => Oid::from(tip) == edit.edited_commit_oid,
+        _ => branch_status(repo, record).ok()? != BranchStatus::MovedOn,
+    };
+    Some(if as_left {
+        RestoreAdvice::ResetBranch
+    } else {
+        RestoreAdvice::CompareFirst
     })
 }
 

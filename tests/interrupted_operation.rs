@@ -229,6 +229,8 @@ fn no_operation_starts_while_the_branch_of_another_is_missing() {
     let (test, [dropped, head]) = feature_past_main();
     expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
     test.repo.set_head("refs/heads/main").unwrap();
+    let main = test.repo.revparse_single("main").unwrap();
+    test.repo.reset(&main, git2::ResetType::Hard, None).unwrap();
     rename(&test, "feature", "topic");
     let tip = Oid::from(test.commit_file("b.txt", "b\n", "on main"));
 

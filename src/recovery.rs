@@ -81,7 +81,10 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
     // unreadable journal is reported below.
     let interrupted = git_repo.interrupted_operation().ok().flatten();
     if let Some(waiting) = &interrupted
-        && waiting.branch_status == BranchStatus::NotCheckedOut
+        && matches!(
+            waiting.branch_status,
+            BranchStatus::NotCheckedOut | BranchStatus::Missing
+        )
     {
         app.set_error_message(waiting.to_string());
         return;

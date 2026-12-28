@@ -43,9 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable_file;
 
-use super::super::{
-    InProgress, JournalCleanSummary, JournalStatus, LiftedRow, Resume, UndoOutcome,
-};
+use super::super::{InProgress, JournalCleanSummary, JournalStatus, LiftedRow, UndoOutcome};
 use super::Git2Repo;
 use crate::Oid;
 use crate::repo::RepoRead;
@@ -572,11 +570,7 @@ pub(super) fn drop_reverted_undo_record(
 ///   stacks — even while paused, since they are independent of the in-progress
 ///   operation — dropping any orphans. The `orig` pin belongs to a paused
 ///   operation, so it is dropped whenever there is none.
-///
-/// What was interrupted is kept, and its branch followed or brought back.
 pub(super) fn prune_stale(repo: &mut Git2Repo) -> Result<()> {
-    follow_renamed_branches(repo)?;
-    recreate_edited_branch(repo)?;
     let mut doc = load_doc(repo)?;
 
     // A fold in flight is an operation in progress too, even before it reaches a
@@ -604,95 +598,36 @@ pub(super) fn prune_stale(repo: &mut Git2Repo) -> Result<()> {
     }
 }
 
-/// Record the new name of every branch the journal knows by an old one, since
-/// everything that resumes or aborts compares names.
-fn follow_renamed_branches(repo: &mut Git2Repo) -> Result<()> {
-    let mut doc = load_doc(repo)?;
-    let mut renamed = false;
-    for name in recorded_branches(&mut doc) {
-        if repo.inner.refname_to_id(name).is_err()
-            && let Some(new) = new_name_of(repo, name)
-        {
-            *name = new;
-            renamed = true;
-        }
-    }
-    if renamed {
-        save(repo, &mut doc)?;
-    }
-    Ok(())
-}
-
-/// Every branch name in `doc`.
-fn recorded_branches(doc: &mut JournalDoc) -> impl Iterator<Item = &mut String> {
-    let (operation, carried) = match &mut doc.in_progress {
-        Some(InProgress::Conflict(state)) => {
-            let state = &mut **state;
-            let carried = match &mut state.resume {
-                Resume::CarryRow(fold) => Some(&mut fold.branch_refname),
-                _ => None,
-            };
-            (Some(&mut state.branch_refname), carried)
-        }
-        Some(InProgress::Edit(edit)) => (Some(&mut edit.branch_refname), None),
-        Some(InProgress::WorktreeSquash(fold)) => (Some(&mut fold.branch_refname), None),
-        None => (None, None),
-    };
-    operation
-        .into_iter()
-        .chain(carried)
-        .chain(doc.worktree_source.as_mut().map(|f| &mut f.branch_refname))
-        .chain(doc.autostash.as_mut().map(|a| &mut a.branch_refname))
-        .chain(doc.undo_branch.as_mut())
-}
-
-/// What the branch once called `old` is called now.
-fn new_name_of(repo: &Git2Repo, old: &str) -> Option<String> {
-    let branches = repo.inner.branches(Some(git2::BranchType::Local)).ok()?;
-    branches.flatten().find_map(|(branch, _)| {
-        let name = branch.get().name().ok()?;
-        was_renamed(repo, old, name).then(|| name.to_string())
-    })
-}
-
-/// Bring back the branch of an interrupted edit if it has been deleted. The
-/// edit had moved it, so its reflog was the only other way to the commits above
-/// the edited one, and that went with it.
-fn recreate_edited_branch(repo: &mut Git2Repo) -> Result<()> {
-    if let Some(InProgress::Edit(edit)) = in_progress(repo)?
-        && repo.inner.refname_to_id(&edit.branch_refname).is_err()
-    {
-        repo.inner.reference(
-            &edit.branch_refname,
-            git2::Oid::from(&edit.original_branch_oid),
-            false,
-            "git-tailor: bring back the branch of an interrupted edit",
-        )?;
-    }
-    Ok(())
-}
-
 /// Whether the undo/redo stacks belong to another branch than HEAD is on.
 fn on_another_branch(repo: &Git2Repo, doc: &JournalDoc) -> bool {
     let Some(recorded) = &doc.undo_branch else {
         return false;
     };
     let current = repo.current_branch_refname().unwrap_or_default();
-    *recorded != current && !was_renamed(repo, recorded, &current)
+    *recorded != current && !was_renamed_during(repo, doc, recorded, &current)
 }
 
-/// Whether the branch `current` was once called `old`, by its reflog. That `old`
-/// is gone does not say so: a merged branch is often deleted.
-fn was_renamed(repo: &Git2Repo, old: &str, current: &str) -> bool {
+/// Whether the branch `current` was called `old` when `doc`'s history was made,
+/// by its reflog. That `old` is gone does not say so: a merged branch is often
+/// deleted. Nor does a rename at some other commit, from before the name went to
+/// the branch the history belongs to.
+fn was_renamed_during(repo: &Git2Repo, doc: &JournalDoc, old: &str, current: &str) -> bool {
     let renamed = format!("branch: renamed {old} to ");
+    let tips: BTreeSet<git2::Oid> = doc
+        .undo
+        .iter()
+        .chain(&doc.redo)
+        .flat_map(|record| [record.applied_head(), record.unapplied_head()])
+        .map(git2::Oid::from)
+        .collect();
     repo.inner.reflog(current).is_ok_and(|log| {
         log.iter().any(|entry| {
-            entry.message_bytes().is_some_and(|message| {
-                // Git writes `Branch:` where libgit2 writes `branch:`.
-                message
-                    .get(..renamed.len())
-                    .is_some_and(|start| start.eq_ignore_ascii_case(renamed.as_bytes()))
-            })
+            // Git writes `Branch:` where libgit2 writes `branch:`.
+            let is_rename = entry
+                .message_bytes()
+                .and_then(|message| message.get(..renamed.len()))
+                .is_some_and(|start| start.eq_ignore_ascii_case(renamed.as_bytes()));
+            is_rename && tips.contains(&entry.id_new())
         })
     })
 }

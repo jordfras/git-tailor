@@ -782,12 +782,12 @@ pub trait RepoRead {
             return Ok(());
         };
         let refuses = match interrupted.branch_status {
-            BranchStatus::NotCheckedOut => true,
+            BranchStatus::NotCheckedOut | BranchStatus::Missing => true,
             // A fold is a step of an operation that is still running.
             BranchStatus::CheckedOut => {
                 !matches!(interrupted.record, InProgress::WorktreeSquash(_))
             }
-            BranchStatus::MovedOn | BranchStatus::Missing => false,
+            BranchStatus::MovedOn => false,
         };
         if refuses {
             anyhow::bail!("{interrupted}");
