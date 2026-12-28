@@ -70,7 +70,7 @@ use crate::repo::RepoRead;
 ///
 ///   v1  2.0.0   journal introduced
 ///   v2  3.0.0   (also 3.1.0)
-///   v3  unreleased
+///   v3  4.0.0
 const JOURNAL_VERSION: u32 = 3;
 
 /// Common namespace for every ref git-tailor writes. Single source of truth:
