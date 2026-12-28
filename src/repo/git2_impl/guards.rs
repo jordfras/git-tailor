@@ -137,43 +137,37 @@ impl Git2Repo {
         let Some(record) = journal::interrupted(self)? else {
             return Ok(None);
         };
-        let (operation, branch, left_at) = match &record {
-            InProgress::Edit(edit) => ("edit".to_string(), &edit.branch_refname, None),
+        let (operation, branch, waiting) = match &record {
+            // An edit's shell may leave HEAD detached, which is still the edit.
+            InProgress::Edit(edit) => (
+                "edit".to_string(),
+                &edit.branch_refname,
+                !self.inner.head_detached()?,
+            ),
             InProgress::Conflict(state) => (
                 state.operation_label.trim().to_lowercase(),
                 &state.branch_refname,
-                Some(&state.new_tip_oid),
+                self.is_branch_at(&state.branch_refname, &state.new_tip_oid),
             ),
             InProgress::WorktreeSquash(fold) => (
                 format!("squash of {}", fold.source.label().to_lowercase()),
                 &fold.branch_refname,
-                Some(&fold.temp_oid),
+                self.is_branch_at(&fold.branch_refname, &fold.temp_oid),
             ),
         };
-        // An edit's shell may leave HEAD detached, which is still the edit.
-        let detached_edit = left_at.is_none() && self.inner.head_detached()?;
-        if branch.is_empty()
-            || detached_edit
-            || *branch == self.current_branch_refname().unwrap_or_default()
-        {
-            return Ok(None);
-        }
-        // Once its branch has moved on there is nothing left to go back to.
-        if let Some(left_at) = left_at
-            && self
-                .inner
-                .refname_to_id(branch)
-                .ok()
-                .map(Oid::from)
-                .as_ref()
-                != Some(left_at)
-        {
-            return Ok(None);
-        }
-        Ok(Some(InterruptedElsewhere {
+        let elsewhere = waiting && self.refuse_if_branch_switched(branch).is_err();
+        Ok(elsewhere.then(|| InterruptedElsewhere {
             operation,
             branch: branch.trim_start_matches("refs/heads/").to_string(),
         }))
+    }
+
+    /// Whether `branch` is still where an operation left it. Once it has moved
+    /// on there is nothing to go back to.
+    fn is_branch_at(&self, branch: &str, left_at: &Oid) -> bool {
+        self.inner
+            .refname_to_id(branch)
+            .is_ok_and(|tip| Oid::from(tip) == *left_at)
     }
 
     /// Refuse when HEAD is no longer on the branch a paused operation belongs to.

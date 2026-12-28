@@ -81,18 +81,23 @@ pub fn run(cli: &Cli) -> Result<()> {
         return tui.shutdown();
     }
     // What recovery had to say matters more.
-    if tui.app.status.message.is_none() {
-        if let Some(note) = bounds.fallback_note {
-            tui.app.status.set_notice(note);
-        } else if let Some(base) = bounds.no_commits_beyond {
-            tui.app
-                .status
-                .set_notice(format!("The branch has no commits beyond {base}"));
-        }
+    if tui.app.status.message.is_none()
+        && let Some(notice) = base_notice(bounds)
+    {
+        tui.app.status.set_notice(notice);
     }
 
     tui.event_loop()?;
     tui.shutdown()
+}
+
+/// What the user should know about the base the list was loaded from.
+fn base_notice(bounds: OidBounds) -> Option<String> {
+    bounds.fallback_note.or_else(|| {
+        bounds
+            .no_commits_beyond
+            .map(|base| format!("The branch has no commits beyond {base}"))
+    })
 }
 
 /// The app state before anything is loaded, set up as the flags ask.
