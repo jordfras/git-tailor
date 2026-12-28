@@ -69,6 +69,15 @@ pub(crate) fn handle_rebase_abort(
     }
 }
 
+/// Ctrl-C: abort any rebase in progress, and put auto-stashed changes back so
+/// the user's work is not stranded.
+pub(crate) fn settle_before_force_quit(git_repo: &mut impl GitRepo, app: &AppState) {
+    if let AppMode::RebaseConflict(ref state) = app.mode {
+        let _ = git_repo.rebase_abort(state);
+    }
+    let _ = git_repo.autostash_restore();
+}
+
 /// Returns `state` if the conflict may be continued. Otherwise reopens the
 /// conflict dialog with the reason, since the conflict is still journaled,
 /// and returns `None`.

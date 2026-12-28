@@ -19,7 +19,9 @@
 mod common;
 
 use common::prelude::*;
-use git_tailor::repo::{EditInProgress, InProgress, Interrupted, Standing, WorktreeSource};
+use git_tailor::repo::{
+    EditInProgress, InProgress, Interrupted, JournalStatus, Standing, WorktreeSource,
+};
 
 /// The operation and its branch, if it is waiting on another one.
 fn elsewhere(test: &common::TestRepo) -> Option<(String, String)> {
@@ -134,4 +136,96 @@ fn the_way_out_is_to_recover_not_to_discard() {
     .to_string();
     assert!(message.contains("switch there and run gt"), "{message}");
     assert!(!message.contains("--clean-journal"), "{message}");
+}
+
+fn rename(test: &common::TestRepo, from: &str, to: &str) {
+    test.repo
+        .find_branch(from, git2::BranchType::Local)
+        .unwrap()
+        .rename(to, false)
+        .unwrap();
+}
+
+/// What startup does before it looks for something to recover.
+fn standing_at_startup(test: &common::TestRepo) -> (Standing, String) {
+    let mut git_repo = test.git_repo();
+    git_repo.prune_stale_journal().unwrap();
+    let interrupted = git_repo.interrupted().unwrap().unwrap();
+    (interrupted.standing, interrupted.branch().to_string())
+}
+
+#[test]
+fn a_conflict_follows_its_renamed_branch() {
+    let (test, [dropped, head]) = feature_past_main();
+    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
+    rename(&test, "feature", "topic");
+    assert_eq!(
+        standing_at_startup(&test),
+        (Standing::Here, "topic".to_string())
+    );
+
+    let JournalStatus::Recovered(record) = test.git_repo().read_journal().unwrap() else {
+        panic!("the conflict must still be recorded");
+    };
+    let InProgress::Conflict(state) = *record else {
+        panic!("expected a conflict");
+    };
+    test.git_repo().rebase_abort(&state).unwrap();
+    assert_eq!(test.git_repo().head_oid().unwrap(), head);
+}
+
+#[test]
+fn an_edit_follows_its_renamed_branch() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    rename(&test, "feature", "topic");
+    assert_eq!(
+        standing_at_startup(&test),
+        (Standing::Here, "topic".to_string())
+    );
+
+    test.git_repo().abort_edit().unwrap();
+    assert_eq!(test.git_repo().head_branch().unwrap(), "refs/heads/topic");
+    assert_eq!(test.git_repo().head_oid().unwrap(), head);
+}
+
+/// Or there would be no branch to switch to, as the message asks.
+#[test]
+fn a_deleted_branch_with_an_edit_waiting_is_recreated() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    test.repo.set_head("refs/heads/main").unwrap();
+    test.repo
+        .find_branch("feature", git2::BranchType::Local)
+        .unwrap()
+        .delete()
+        .unwrap();
+    assert_eq!(
+        standing_at_startup(&test),
+        (Standing::Elsewhere, "feature".to_string())
+    );
+    assert_eq!(
+        test.repo.refname_to_id("refs/heads/feature").unwrap(),
+        git2::Oid::from(&head)
+    );
+}
+
+/// Recovery only runs at startup, and the user may switch to the branch later.
+#[test]
+fn no_operation_replaces_a_conflict_on_its_own_branch() {
+    let test = common::TestRepo::new();
+    test.commit_file("a.txt", "base\n", "base");
+    let kept = Oid::from(test.commit_file("b.txt", "b\n", "kept"));
+    let [dropped, head] = ["one\n", "two\n"].map(|v| Oid::from(test.commit_file("a.txt", v, v)));
+    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
+    let at = git2::Oid::from(&kept);
+    let commit = test.repo.find_object(at, None).unwrap();
+    test.repo
+        .reset(&commit, git2::ResetType::Hard, None)
+        .unwrap();
+
+    let refused = test.git_repo().drop_commit(&kept, &kept).unwrap_err();
+
+    assert!(refused.to_string().contains("restart gt"), "{refused:#}");
+    assert!(test.git_repo().interrupted().unwrap().is_some());
 }

@@ -16,6 +16,7 @@
 //! stashed.
 
 use super::*;
+use crate::dispatch::conflict::settle_before_force_quit;
 use crate::dispatch::staging::handle_stage_all;
 use git_tailor::repo::{ConflictState, EditInProgress, InProgress};
 
@@ -74,4 +75,25 @@ fn staging_is_refused() {
     assert_refused(|repo, app| {
         handle_stage_all(repo, app).unwrap();
     });
+}
+
+/// The auto-stash belongs to the operation that is still to be recovered.
+#[test]
+fn force_quitting_leaves_its_auto_stash_alone() {
+    for elsewhere in [true, false] {
+        let mut repo = MockRepo {
+            journal: Some(InProgress::Edit(EditInProgress::default())),
+            elsewhere,
+            ..MockRepo::default()
+        };
+        settle_before_force_quit(&mut repo, &app_on_branch());
+        assert_eq!(repo.autostash_restore_calls.get(), 0);
+    }
+}
+
+#[test]
+fn force_quitting_with_nothing_interrupted_restores_the_auto_stash() {
+    let mut repo = MockRepo::default();
+    settle_before_force_quit(&mut repo, &app_on_branch());
+    assert_eq!(repo.autostash_restore_calls.get(), 1);
 }

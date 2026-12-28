@@ -18,12 +18,13 @@
 use anyhow::Result;
 use crossterm::event::Event;
 use git_tailor::app::{self, AppMode, AppState, KeyCommand};
-use git_tailor::repo::{Git2Repo, RepoWrite};
+use git_tailor::repo::Git2Repo;
 use git_tailor::views::{self, palette::Colors};
 
 use crate::cli::Cli;
 use crate::dispatch::{
     LoopAction, PendingAutofixupSelection, dispatch_action, load_undecided_files,
+    settle_before_force_quit,
 };
 #[cfg(unix)]
 use crate::external_tool::with_tui_suspended;
@@ -223,7 +224,7 @@ impl Tui {
         }
         match action {
             KeyCommand::ForceQuit => {
-                self.force_quit();
+                settle_before_force_quit(&mut self.git_repo, &self.app);
                 return Ok(Flow::Quit);
             }
             #[cfg(unix)]
@@ -263,15 +264,6 @@ impl Tui {
             KeyCommand::ForceQuit | KeyCommand::Suspend
         );
         (!passes_through).then_some(handler)
-    }
-
-    /// Ctrl-C: abort any rebase in progress, and put auto-stashed changes back
-    /// so the user's work is not stranded.
-    fn force_quit(&mut self) {
-        if let AppMode::RebaseConflict(ref state) = self.app.mode {
-            let _ = self.git_repo.rebase_abort(state);
-        }
-        let _ = self.git_repo.autostash_restore();
     }
 
     /// Ctrl-Z: suspend the process, and take the terminal back when resumed.
