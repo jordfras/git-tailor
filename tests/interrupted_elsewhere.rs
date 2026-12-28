@@ -118,3 +118,12 @@ fn no_operation_starts_while_another_branch_waits() {
     assert_eq!(test.git_repo().head_oid().unwrap(), tip);
     assert_eq!(elsewhere(&test), on_feature("edit"));
 }
+
+/// Discarding the journal leaves the branch as the interruption did, without
+/// the commits the operation had yet to put back.
+#[test]
+fn the_way_out_is_to_recover_not_to_discard() {
+    let message = on_feature("drop").unwrap().to_string();
+    assert!(message.contains("switch there and run gt"), "{message}");
+    assert!(!message.contains("--clean-journal"), "{message}");
+}
