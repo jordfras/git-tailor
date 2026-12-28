@@ -441,7 +441,8 @@ impl std::fmt::Display for Interrupted {
         match self.standing {
             Standing::Here => write!(
                 f,
-                "Interrupted {operation} not recovered: set your changes aside and restart gt"
+                "Interrupted {operation} not recovered: restart gt to recover it, or to see \
+                 what is in the way"
             ),
             Standing::Elsewhere => write!(
                 f,
@@ -761,7 +762,8 @@ pub trait RepoRead {
         };
         let refuses = match interrupted.standing {
             Standing::Elsewhere => true,
-            Standing::Here => matches!(interrupted.record, InProgress::Edit(_)),
+            // A fold is a step of an operation that is still running.
+            Standing::Here => !matches!(interrupted.record, InProgress::WorktreeSquash(_)),
             Standing::Outdated => false,
         };
         if refuses {

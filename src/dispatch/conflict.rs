@@ -75,7 +75,10 @@ pub(crate) fn settle_before_force_quit(git_repo: &mut impl GitRepo, app: &AppSta
     if let AppMode::RebaseConflict(ref state) = app.mode {
         let _ = git_repo.rebase_abort(state);
     }
-    let _ = git_repo.autostash_restore();
+    // One still to be recovered needs its auto-stash then, on its own branch.
+    if matches!(git_repo.interrupted(), Ok(None)) {
+        let _ = git_repo.autostash_restore();
+    }
 }
 
 /// Returns `state` if the conflict may be continued. Otherwise reopens the
