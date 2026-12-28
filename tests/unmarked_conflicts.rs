@@ -249,3 +249,45 @@ fn an_unreadable_file_does_not_keep_the_others_from_being_staged() {
         [std::path::PathBuf::from("a.txt")]
     );
 }
+
+/// Two files that replaced the submodule `lib` in different ways. The checkout
+/// writes neither. `b.txt` conflicts as well.
+fn conflict_over_a_former_submodule() -> (common::TestRepo, ConflictState) {
+    let test = common::TestRepo::new();
+    let lib = test.repo.workdir().unwrap().join("lib");
+    let root = test.commit_files(&[("lib", "one\n"), ("b.txt", "one\n")], "one");
+    std::fs::remove_file(&lib).unwrap();
+    test.stage_gitlink("lib", root);
+    test.write_file("b.txt", "two\n");
+    test.stage_file("b.txt");
+    let to_drop = test.commit("a submodule");
+    let head = test.commit_files(&[("lib", "three\n"), ("b.txt", "three\n")], "three");
+    let state = expect_rebase_conflict!(
+        test.git_repo()
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    );
+    assert!(!lib.exists());
+    (test, state)
+}
+
+#[test]
+fn a_former_submodule_does_not_keep_the_others_from_being_staged() {
+    let (test, state) = conflict_over_a_former_submodule();
+    test.write_file("lib", "merged\n");
+    test.write_file("b.txt", "merged\n");
+    assert!(!still_conflicted(&test, &state));
+}
+
+/// Nobody deleted it: it was never written.
+#[test]
+fn a_former_submodule_missing_on_disk_is_not_staged_as_deleted() {
+    let (test, state) = conflict_over_a_former_submodule();
+    test.write_file("b.txt", "merged\n");
+    let mut git_repo = test.git_repo();
+    let _ = git_repo.auto_stage_resolved_conflicts(&state.conflicting_files);
+    assert_eq!(
+        git_repo.read_conflicting_files(),
+        [std::path::PathBuf::from("lib")]
+    );
+}
