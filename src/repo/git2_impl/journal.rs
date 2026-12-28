@@ -1159,80 +1159,60 @@ pub(super) fn current_index_tree(repo: &Git2Repo) -> Result<Oid> {
 
 /// Read the journal and classify it for the startup recovery flow.
 pub(super) fn read(repo: &mut Git2Repo) -> JournalStatus {
+    match read_upgraded(repo) {
+        Ok(Some(doc)) => classify(doc),
+        Ok(None) => JournalStatus::None,
+        Err(unusable) => unusable,
+    }
+}
+
+/// The journal, rewritten to the current version if an older one wrote it, or
+/// why this build cannot use it.
+///
+/// A file holding an operation that this build would finish differently is left
+/// as it is, so that the git-tailor that wrote it still can. See CHANGELOG.
+fn read_upgraded(repo: &mut Git2Repo) -> std::result::Result<Option<JournalDoc>, JournalStatus> {
     let path = journal_path(repo);
-    let bytes = match durable_file::read(&path) {
-        Ok(Some(b)) => b,
-        Ok(None) => return JournalStatus::None,
-        Err(e) => return JournalStatus::Corrupt(format!("{e:#}")),
+    let Some(bytes) =
+        durable_file::read(&path).map_err(|e| JournalStatus::Corrupt(format!("{e:#}")))?
+    else {
+        return Ok(None);
     };
 
     // Check the version before parsing the payload so a newer schema is rejected
     // cleanly rather than mis-parsed.
-    let header: VersionHeader = match serde_json::from_slice(&bytes) {
-        Ok(h) => h,
-        Err(e) => return invalid_json(&path, &e),
-    };
-    if header.version > JOURNAL_VERSION {
-        return JournalStatus::NewerVersion(header.version);
+    let VersionHeader { version } = parse(&path, &bytes)?;
+    if version > JOURNAL_VERSION {
+        return Err(JournalStatus::NewerVersion(version));
     }
-
-    // Older versions: read the version-specific shape and upgrade. In both cases
-    // an operation the new schema cannot represent means we must NOT rewrite the
-    // file — leaving it as-is lets an older git-tailor still finish the
-    // operation — and we surface it as UpgradeInterrupted. Otherwise the upgrade
-    // is lossless and the file is rewritten to the current version.
-    // See CHANGELOG.
-    if header.version < JOURNAL_VERSION {
-        // v1's in-progress record is the old flat ConflictState, which no later
-        // schema can express.
-        if header.version < 2 {
-            let old: JournalDocV1 = match serde_json::from_slice(&bytes) {
-                Ok(d) => d,
-                Err(e) => return invalid_json(&path, &e),
-            };
-            if let Some(op) = old.interrupted_op_label() {
-                return JournalStatus::UpgradeInterrupted { op };
-            }
-            let upgraded = migrate_v1(old);
-            let _ = write_doc(repo, &upgraded);
-            return classify(upgraded);
+    if version == JOURNAL_VERSION {
+        // An earlier build of this version parked a fold's row in the auto-stash
+        // slot, which this one would reapply as an auto-stash.
+        if parked_in_the_autostash_slot(&bytes) {
+            return Err(JournalStatus::UpgradeInterrupted {
+                op: "a working-tree squash".to_string(),
+            });
         }
-
-        // v2 shares v3's shape, so it parses directly; only an in-flight fold
-        // means something different between them.
-        let old: JournalDoc = match serde_json::from_slice(&bytes) {
-            Ok(d) => d,
-            Err(e) => return invalid_json(&path, &e),
-        };
-        match migrate_v2(old) {
-            Ok(upgraded) => {
-                let _ = write_doc(repo, &upgraded);
-                return classify(upgraded);
-            }
-            Err(status) => return status,
-        }
+        return parse(&path, &bytes).map(Some);
     }
 
-    // An earlier build of this version parked a fold's row in the auto-stash
-    // slot, which this one would reapply as an auto-stash. Probed untyped
-    // because the field telling them apart is gone; left untouched.
-    if parked_in_the_autostash_slot(&bytes) {
-        return JournalStatus::UpgradeInterrupted {
-            op: "a working-tree squash".to_string(),
-        };
-    }
-
-    let doc: JournalDoc = match serde_json::from_slice(&bytes) {
-        Ok(d) => d,
-        Err(e) => return invalid_json(&path, &e),
+    let upgraded = if version < 2 {
+        migrate_v1(parse(&path, &bytes)?)?
+    } else {
+        migrate_v2(parse(&path, &bytes)?)?
     };
-    classify(doc)
+    let _ = write_doc(repo, &upgraded);
+    Ok(Some(upgraded))
 }
 
-/// A journal whose bytes will not parse. Names the file, because the user is
-/// being told to go and deal with it.
-fn invalid_json(path: &std::path::Path, e: &serde_json::Error) -> JournalStatus {
-    JournalStatus::Corrupt(format!("invalid JSON in {}: {e}", path.display()))
+/// Names the file when it will not parse, because the user is being told to go
+/// and deal with it.
+fn parse<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::result::Result<T, JournalStatus> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| JournalStatus::Corrupt(format!("invalid JSON in {}: {e}", path.display())))
 }
 
 fn classify(doc: JournalDoc) -> JournalStatus {
@@ -1319,9 +1299,13 @@ fn parked_in_the_autostash_slot(bytes: &[u8]) -> bool {
     !doc["autostash"]["fold_temp_oid"].is_null()
 }
 
-/// Upgrade a v1 document to the current schema, dropping any in-progress record.
-fn migrate_v1(old: JournalDocV1) -> JournalDoc {
-    JournalDoc {
+/// Upgrade a v1 document, or refuse when an operation is paused in it: no later
+/// schema can express its in-progress record.
+fn migrate_v1(old: JournalDocV1) -> std::result::Result<JournalDoc, JournalStatus> {
+    if let Some(op) = old.interrupted_op_label() {
+        return Err(JournalStatus::UpgradeInterrupted { op });
+    }
+    Ok(JournalDoc {
         version: JOURNAL_VERSION,
         in_progress: None,
         undo: old.undo,
@@ -1330,7 +1314,7 @@ fn migrate_v1(old: JournalDocV1) -> JournalDoc {
         autostash: old.autostash,
         parked: None,
         worktree_source: None,
-    }
+    })
 }
 
 #[cfg(all(test, unix))]
