@@ -18,6 +18,7 @@
 use super::*;
 use crate::dispatch::conflict::settle_before_force_quit;
 use crate::dispatch::staging::handle_stage_all;
+use crate::mock_repo::mock_lifted_row;
 use git_tailor::repo::{BranchStatus, ConflictState, EditInProgress, InProgress};
 
 fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
@@ -80,7 +81,11 @@ fn staging_is_refused() {
 /// The auto-stash belongs to the operation that is still to be recovered.
 #[test]
 fn force_quitting_leaves_its_auto_stash_alone() {
-    for branch_status in [BranchStatus::CheckedOut, BranchStatus::NotCheckedOut] {
+    for branch_status in [
+        BranchStatus::CheckedOut,
+        BranchStatus::NotCheckedOut,
+        BranchStatus::Missing,
+    ] {
         let mut repo = MockRepo {
             journal: Some(InProgress::Edit(EditInProgress::default())),
             branch_status: Some(branch_status),
@@ -94,6 +99,19 @@ fn force_quitting_leaves_its_auto_stash_alone() {
 #[test]
 fn force_quitting_with_nothing_interrupted_restores_the_auto_stash() {
     let mut repo = MockRepo::default();
+    settle_before_force_quit(&mut repo, &app_on_branch());
+    assert_eq!(repo.autostash_restore_calls.get(), 1);
+}
+
+/// As the record of an older fold can be, after the operation it interrupted
+/// was aborted.
+#[test]
+fn force_quitting_with_only_an_outdated_record_restores_the_auto_stash() {
+    let mut repo = MockRepo {
+        journal: Some(InProgress::WorktreeSquash(mock_lifted_row())),
+        branch_status: Some(BranchStatus::MovedOn),
+        ..MockRepo::default()
+    };
     settle_before_force_quit(&mut repo, &app_on_branch());
     assert_eq!(repo.autostash_restore_calls.get(), 1);
 }

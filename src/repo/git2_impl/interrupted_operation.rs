@@ -104,6 +104,7 @@ fn restore_advice(
     }
     Some(match branch_status(repo, record).ok()? {
         BranchStatus::MovedOn => RestoreAdvice::CompareFirst,
+        BranchStatus::Missing => RestoreAdvice::RecreateBranch,
         BranchStatus::CheckedOut | BranchStatus::NotCheckedOut => RestoreAdvice::ResetBranch,
     })
 }

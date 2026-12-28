@@ -673,3 +673,22 @@ fn clean_does_not_take_an_older_folds_start_for_the_operations_own() {
         Some(discarded("drop", "main", head))
     );
 }
+
+/// Those made in the edit's shell, which a reset would drop from the branch.
+#[test]
+fn clean_does_not_suggest_a_reset_over_commits_made_in_an_edit() {
+    let (test, [_, first, second]) = three_commits();
+    let mut git_repo = test.git_repo();
+    git_repo
+        .begin_edit(&Oid::from(first), &Oid::from(second))
+        .unwrap();
+    test.commit_file("b.txt", "b\n", "from the shell");
+
+    assert_eq!(
+        git_repo.clean_journal().unwrap().discarded_operation,
+        Some(DiscardedOperation {
+            restore_advice: RestoreAdvice::CompareFirst,
+            ..discarded("edit", "main", second)
+        })
+    );
+}

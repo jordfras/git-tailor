@@ -707,6 +707,23 @@ mod tests {
         );
     }
 
+    /// Not discarded, as the branch may only have been renamed.
+    #[test]
+    fn an_operation_whose_branch_is_missing_is_only_reported() {
+        let mut repo = MockRepo {
+            journal: Some(InProgress::Conflict(Box::new(conflict_at_head()))),
+            branch_status: Some(BranchStatus::Missing),
+            ..Default::default()
+        };
+        let app = recover(&mut repo);
+
+        let message = app.status.message.as_deref().unwrap_or_default();
+        assert!(message.contains("rename it back"), "{message}");
+        assert!(matches!(app.mode, AppMode::CommitList));
+        assert_eq!(repo.clear_journal_calls.get(), 0);
+        assert_eq!(repo.autostash_restore_calls.get(), 0);
+    }
+
     #[test]
     fn an_operation_waiting_on_another_branch_is_only_reported() {
         for journal in [

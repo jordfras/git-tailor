@@ -551,3 +551,50 @@ fn undo_leaves_another_branch_alone_once_its_own_is_deleted() {
     ));
     assert_eq!(head_oid(&test), tip);
 }
+
+/// `older` was called `feature` before the branch the history belongs to was, and
+/// is on the same commit now.
+#[test]
+fn undo_leaves_a_branch_that_had_the_name_before_alone() {
+    let test = common::TestRepo::new();
+    let base = test.commit_file("a.txt", "a\n", "base");
+    let branch = |name: &str| {
+        let base = test.repo.find_commit(base).unwrap();
+        test.repo.branch(name, &base, true).unwrap()
+    };
+    branch("feature").rename("older", false).unwrap();
+    branch("feature");
+    test.repo.set_head("refs/heads/feature").unwrap();
+    test.commit_file("b.txt", "b\n", "keep");
+    let dropped = Oid::from(test.commit_file("c.txt", "c\n", "drop me"));
+    assert_rebase_complete!(test.git_repo().drop_commit(&dropped, &dropped).unwrap());
+    switch_to_same_tip(&test, "refs/heads/older");
+    let tip = head_oid(&test);
+
+    assert!(matches!(
+        test.git_repo().undo().unwrap(),
+        UndoOutcome::Stale
+    ));
+    assert_eq!(head_oid(&test), tip);
+}
+
+/// The first undo moves the branch off the commit it was renamed on.
+#[test]
+fn undo_goes_on_after_the_first_on_a_renamed_branch() {
+    let test = common::TestRepo::new();
+    test.commit_file("a.txt", "a\n", "base");
+    let kept = Oid::from(test.commit_file("b.txt", "b\n", "dropped last"));
+    let head = Oid::from(test.commit_file("c.txt", "c\n", "dropped first"));
+    for dropped in [&head, &kept] {
+        assert_rebase_complete!(test.git_repo().drop_commit(dropped, dropped).unwrap());
+    }
+    test.repo
+        .find_branch("main", git2::BranchType::Local)
+        .unwrap()
+        .rename("renamed", false)
+        .unwrap();
+
+    expect_done(test.git_repo().undo().unwrap());
+    expect_done(test.git_repo().undo().unwrap());
+    assert_eq!(test.git_repo().head_oid().unwrap(), head);
+}

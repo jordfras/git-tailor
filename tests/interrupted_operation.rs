@@ -20,7 +20,7 @@ mod common;
 
 use common::prelude::*;
 use git_tailor::repo::{
-    BranchStatus, EditInProgress, InProgress, InterruptedOperation, JournalStatus, WorktreeSource,
+    BranchStatus, EditInProgress, InProgress, InterruptedOperation, WorktreeSource,
 };
 
 /// The operation and its branch, if it is waiting on another one.
@@ -149,68 +149,96 @@ fn rename(test: &common::TestRepo, from: &str, to: &str) {
         .unwrap();
 }
 
-/// What startup does before it looks for something to recover.
-fn status_at_startup(test: &common::TestRepo) -> (BranchStatus, String) {
-    let mut git_repo = test.git_repo();
-    git_repo.prune_stale_journal().unwrap();
-    let interrupted = git_repo.interrupted_operation().unwrap().unwrap();
-    (interrupted.branch_status, interrupted.branch().to_string())
-}
-
-#[test]
-fn a_conflict_follows_its_renamed_branch() {
-    let (test, [dropped, head]) = feature_past_main();
-    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
-    rename(&test, "feature", "topic");
-    assert_eq!(
-        status_at_startup(&test),
-        (BranchStatus::CheckedOut, "topic".to_string())
-    );
-
-    let JournalStatus::Recovered(record) = test.git_repo().read_journal().unwrap() else {
-        panic!("the conflict must still be recorded");
-    };
-    let InProgress::Conflict(state) = *record else {
-        panic!("expected a conflict");
-    };
-    test.git_repo().rebase_abort(&state).unwrap();
-    assert_eq!(test.git_repo().head_oid().unwrap(), head);
-}
-
-#[test]
-fn an_edit_follows_its_renamed_branch() {
-    let (test, [edited, head]) = feature_past_main();
-    test.git_repo().begin_edit(&edited, &head).unwrap();
-    rename(&test, "feature", "topic");
-    assert_eq!(
-        status_at_startup(&test),
-        (BranchStatus::CheckedOut, "topic".to_string())
-    );
-
-    test.git_repo().abort_edit().unwrap();
-    assert_eq!(test.git_repo().head_branch().unwrap(), "refs/heads/topic");
-    assert_eq!(test.git_repo().head_oid().unwrap(), head);
-}
-
-/// Or there would be no branch to switch to, as the message asks.
-#[test]
-fn a_deleted_branch_with_an_edit_waiting_is_recreated() {
-    let (test, [edited, head]) = feature_past_main();
-    test.git_repo().begin_edit(&edited, &head).unwrap();
-    test.repo.set_head("refs/heads/main").unwrap();
+fn delete(test: &common::TestRepo, branch: &str) {
     test.repo
-        .find_branch("feature", git2::BranchType::Local)
+        .find_branch(branch, git2::BranchType::Local)
         .unwrap()
         .delete()
         .unwrap();
+}
+
+/// After what startup does before it looks for something to recover.
+fn branch_status_at_startup(test: &common::TestRepo) -> BranchStatus {
+    let mut git_repo = test.git_repo();
+    git_repo.prune_stale_journal().unwrap();
+    git_repo
+        .interrupted_operation()
+        .unwrap()
+        .expect("the operation must still be recorded")
+        .branch_status
+}
+
+#[test]
+fn a_conflict_is_kept_while_its_branch_has_another_name() {
+    let (test, [dropped, head]) = feature_past_main();
+    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
+    rename(&test, "feature", "topic");
+    assert_eq!(branch_status_at_startup(&test), BranchStatus::Missing);
+
+    rename(&test, "topic", "feature");
+    assert_eq!(branch_status_at_startup(&test), BranchStatus::CheckedOut);
+}
+
+#[test]
+fn an_edit_is_kept_while_its_branch_has_another_name() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    rename(&test, "feature", "topic");
+    assert_eq!(branch_status_at_startup(&test), BranchStatus::Missing);
+
+    rename(&test, "topic", "feature");
+    test.git_repo().abort_edit().unwrap();
+    assert_eq!(test.git_repo().head_oid().unwrap(), head);
+}
+
+#[test]
+fn a_deleted_branch_stays_deleted() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    test.repo.set_head("refs/heads/main").unwrap();
+    delete(&test, "feature");
+    assert_eq!(branch_status_at_startup(&test), BranchStatus::Missing);
+    assert!(test.repo.refname_to_id("refs/heads/feature").is_err());
+}
+
+/// Its reflog says it was once called `feature`, which another branch was later.
+#[test]
+fn a_branch_that_had_the_name_before_is_left_alone() {
+    let (test, [_, own_tip]) = feature_past_main();
+    rename(&test, "feature", "older");
+    test.repo.set_head("refs/heads/main").unwrap();
+    let main = test.repo.refname_to_id("refs/heads/main").unwrap();
+    test.repo
+        .branch("feature", &test.repo.find_commit(main).unwrap(), true)
+        .unwrap();
+    test.repo.set_head("refs/heads/feature").unwrap();
+    let [edited, head] = ["x\n", "y\n"].map(|v| Oid::from(test.commit_file("x.txt", v, v)));
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    test.repo.set_head("refs/heads/older").unwrap();
+    delete(&test, "feature");
+
+    assert_eq!(branch_status_at_startup(&test), BranchStatus::Missing);
     assert_eq!(
-        status_at_startup(&test),
-        (BranchStatus::NotCheckedOut, "feature".to_string())
+        test.repo.refname_to_id("refs/heads/older").unwrap(),
+        git2::Oid::from(&own_tip)
     );
-    assert_eq!(
-        test.repo.refname_to_id("refs/heads/feature").unwrap(),
-        git2::Oid::from(&head)
+}
+
+#[test]
+fn no_operation_starts_while_the_branch_of_another_is_missing() {
+    let (test, [dropped, head]) = feature_past_main();
+    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
+    test.repo.set_head("refs/heads/main").unwrap();
+    rename(&test, "feature", "topic");
+    let tip = Oid::from(test.commit_file("b.txt", "b\n", "on main"));
+
+    let refused = test.git_repo().drop_commit(&tip, &tip).unwrap_err();
+
+    assert!(
+        refused.to_string().contains("rename it back"),
+        "{refused:#}"
     );
+    assert!(test.git_repo().interrupted_operation().unwrap().is_some());
 }
 
 /// Recovery only runs at startup, and the user may switch to the branch later.

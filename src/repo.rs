@@ -433,6 +433,9 @@ pub enum BranchStatus {
     NotCheckedOut,
     /// Moved since, so there is nothing left to go back to.
     MovedOn,
+    /// Deleted or renamed. Nothing says which, and taking another branch for it
+    /// would rewrite that one.
+    Missing,
 }
 
 impl InterruptedOperation {
@@ -462,6 +465,12 @@ impl std::fmt::Display for InterruptedOperation {
                 self.branch()
             ),
             BranchStatus::MovedOn => write!(f, "Interrupted {operation} is out of date"),
+            BranchStatus::Missing => write!(
+                f,
+                "Interrupted {operation} was on {}, which is gone: rename it back, or see \
+                 `gt --clean-journal` for how to restore it",
+                self.branch()
+            ),
         }
     }
 }
@@ -778,7 +787,7 @@ pub trait RepoRead {
             BranchStatus::CheckedOut => {
                 !matches!(interrupted.record, InProgress::WorktreeSquash(_))
             }
-            BranchStatus::MovedOn => false,
+            BranchStatus::MovedOn | BranchStatus::Missing => false,
         };
         if refuses {
             anyhow::bail!("{interrupted}");
