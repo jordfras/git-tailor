@@ -347,6 +347,19 @@ fn only_the_second_continue_keeps_files_without_markers() {
     assert!(matches!(app.mode, AppMode::CommitList));
 }
 
+/// The question is at the top, so a dialog scrolled down would hide it.
+#[test]
+fn a_dialog_that_starts_asking_is_scrolled_to_the_top() {
+    let mut repo = MockRepo {
+        undecided_files: vec![undecided_binary("a.bin")],
+        ..MockRepo::default()
+    };
+    let mut app = app_in_stash_conflict();
+    app.dialog.offset = 5;
+    handle_autostash_continue(&mut repo, &mut app).unwrap();
+    assert_eq!(app.dialog.offset, 0);
+}
+
 /// The dialog has only said that conflicts are left. The question comes once
 /// the files with markers are out of the way.
 #[test]

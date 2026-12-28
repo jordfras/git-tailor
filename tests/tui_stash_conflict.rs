@@ -98,3 +98,35 @@ fn test_stash_conflict_dialog_explains_files_without_markers_at_once() {
         views::stash_conflict::render_stash_conflict(&mut app, frame);
     }));
 }
+
+/// Enter accepts the files once the dialog has asked, so the question must not
+/// be below the fold.
+#[test]
+fn test_stash_conflict_dialog_shows_the_question_however_many_files() {
+    let names = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+    for (width, height) in [(80, 24), (40, 20)] {
+        let mut harness = TuiTestHarness::new(width, height);
+        let mut app = make_app_in_stash_conflict(names.to_vec(), true);
+        app.undecided_files = Some(
+            names
+                .map(|name| UndecidedConflict {
+                    path: name.into(),
+                    cause: UnmarkedCause::Binary,
+                    on_disk: ConflictSide::Ours,
+                })
+                .into(),
+        );
+        let buffer = harness.render(|frame| {
+            views::stash_conflict::render_stash_conflict(&mut app, frame);
+        });
+        let screen: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        let words: Vec<_> = screen
+            .split(|c: char| c.is_whitespace() || "│█".contains(c))
+            .filter(|word| !word.is_empty())
+            .collect();
+        assert!(
+            words.join(" ").contains("press Enter again to keep them"),
+            "{width}x{height}: {buffer:?}"
+        );
+    }
+}
