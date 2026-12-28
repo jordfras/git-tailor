@@ -291,3 +291,33 @@ fn a_former_submodule_missing_on_disk_is_not_staged_as_deleted() {
         [std::path::PathBuf::from("lib")]
     );
 }
+
+/// Continuing stages `b.txt` and comes back for `a.txt`, but `b.txt` is still
+/// the user's to change until the operation goes on.
+#[test]
+fn a_file_changed_after_it_was_staged_is_committed_as_changed() {
+    let test = common::TestRepo::new();
+    let [_, to_drop, head] = ["one\n", "two\n", "three\n"]
+        .map(|content| test.commit_files(&[("a.txt", content), ("b.txt", content)], "both"));
+    let mut git_repo = test.git_repo();
+    let state = expect_rebase_conflict!(
+        git_repo
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    );
+    let mut continue_with = |state: &ConflictState| {
+        git_repo
+            .auto_stage_resolved_conflicts(&state.files_to_stage())
+            .unwrap();
+        git_repo.rebase_continue(state).unwrap()
+    };
+
+    test.write_file("b.txt", "first try\n");
+    let state = expect_rebase_conflict!(continue_with(&state));
+    assert_eq!(state.conflicting_files, [std::path::PathBuf::from("a.txt")]);
+
+    test.write_file("b.txt", "second try\n");
+    test.write_file("a.txt", "merged\n");
+    assert_rebase_complete!(continue_with(&state));
+    assert_file_contents_at_head!(&test.repo, "b.txt", "second try\n");
+}

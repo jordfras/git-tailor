@@ -75,8 +75,9 @@ pub(crate) struct MockRepo {
     pub(crate) commit_diff: Option<CommitDiff>,
     /// Files reported by `read_conflicting_files`, for the conflict-tool tests.
     pub(crate) conflicting_files: Vec<std::path::PathBuf>,
-    /// What `undecided_conflicts` answers. While there are any, continuing an
-    /// auto-stash conflict leaves it unresolved.
+    /// What `undecided_conflicts` answers. While there are any of these or of
+    /// `conflicting_files`, continuing an auto-stash conflict leaves it
+    /// unresolved.
     pub(crate) undecided_files: Vec<git_tailor::repo::UndecidedConflict>,
     /// What `default_branch` answers: where `origin/HEAD` points.
     pub(crate) origin_head: Option<String>,
@@ -552,17 +553,18 @@ impl RepoWrite for MockRepo {
     fn autostash_conflict_continue(
         &mut self,
     ) -> anyhow::Result<git_tailor::repo::AutostashContinue> {
-        if self.undecided_files.is_empty() {
-            Ok(git_tailor::repo::AutostashContinue::Resolved)
+        let undecided = self.undecided_files.iter().map(|file| file.path.clone());
+        let files: Vec<_> = self
+            .conflicting_files
+            .iter()
+            .cloned()
+            .chain(undecided)
+            .collect();
+        Ok(if files.is_empty() {
+            git_tailor::repo::AutostashContinue::Resolved
         } else {
-            Ok(git_tailor::repo::AutostashContinue::StillUnresolved {
-                files: self
-                    .undecided_files
-                    .iter()
-                    .map(|f| f.path.clone())
-                    .collect(),
-            })
-        }
+            git_tailor::repo::AutostashContinue::StillUnresolved { files }
+        })
     }
     fn autostash_conflict_abort(&mut self) -> anyhow::Result<()> {
         Ok(())

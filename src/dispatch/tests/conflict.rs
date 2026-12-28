@@ -347,6 +347,36 @@ fn only_the_second_continue_keeps_files_without_markers() {
     assert!(matches!(app.mode, AppMode::CommitList));
 }
 
+/// The dialog has only said that conflicts are left. The question comes once
+/// the files with markers are out of the way.
+#[test]
+fn files_without_markers_are_not_kept_while_others_are_unresolved() {
+    let undecided = vec![undecided_binary("a.bin")];
+    let mut repo = MockRepo {
+        undecided_files: undecided.clone(),
+        conflicting_files: vec!["marked.txt".into()],
+        ..MockRepo::default()
+    };
+    let mut app = app_in_stash_conflict();
+    let mut press_enter = |repo: &mut MockRepo| {
+        load_undecided_files(repo, &mut app);
+        handle_autostash_continue(repo, &mut app).unwrap();
+        matches!(app.mode, AppMode::CommitList)
+    };
+
+    assert!(!press_enter(&mut repo));
+    assert!(!press_enter(&mut repo));
+    assert_eq!(repo.undecided_files, undecided);
+
+    repo.conflicting_files.clear();
+    assert!(
+        !press_enter(&mut repo),
+        "the question has not been shown yet"
+    );
+    assert_eq!(repo.undecided_files, undecided);
+    assert!(press_enter(&mut repo));
+}
+
 /// The answer would otherwise cover a file the user has just been working on.
 #[test]
 fn running_a_tool_withdraws_the_question() {
