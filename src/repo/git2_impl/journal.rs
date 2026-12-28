@@ -593,7 +593,27 @@ pub(super) fn prune_stale(repo: &mut Git2Repo) -> Result<()> {
 
 /// Whether the undo/redo stacks belong to another branch than HEAD is on.
 fn on_another_branch(repo: &Git2Repo, doc: &JournalDoc) -> bool {
-    doc.undo_branch.is_some() && doc.undo_branch != repo.current_branch_refname().ok()
+    let Some(recorded) = &doc.undo_branch else {
+        return false;
+    };
+    let current = repo.current_branch_refname().unwrap_or_default();
+    *recorded != current && !was_renamed(repo, recorded, &current)
+}
+
+/// Whether the branch `current` was once called `old`, by its reflog. That `old`
+/// is gone does not say so: a merged branch is often deleted.
+fn was_renamed(repo: &Git2Repo, old: &str, current: &str) -> bool {
+    let renamed = format!("branch: renamed {old} to ");
+    repo.inner.reflog(current).is_ok_and(|log| {
+        log.iter().any(|entry| {
+            entry.message_bytes().is_some_and(|message| {
+                // Git writes `Branch:` where libgit2 writes `branch:`.
+                message
+                    .get(..renamed.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(renamed.as_bytes()))
+            })
+        })
+    })
 }
 
 /// Whether the undo/redo stacks no longer match HEAD (history was changed
@@ -976,7 +996,8 @@ pub(super) fn record_mixed_undo(
 /// depth.
 fn push_undo(repo: &mut Git2Repo, record: UndoRecord) -> Result<()> {
     let mut doc = load_doc(repo)?;
-    if on_another_branch(repo, &doc) {
+    // Naming the branch vouches for every entry, so one of unknown origin goes.
+    if doc.undo_branch.is_none() || on_another_branch(repo, &doc) {
         doc.undo.clear();
     }
     doc.undo_branch = repo.current_branch_refname().ok();
