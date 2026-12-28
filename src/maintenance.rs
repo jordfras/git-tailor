@@ -17,7 +17,7 @@
 //! `--drop-rescued`.
 
 use anyhow::Result;
-use git_tailor::repo::{LeftBranch, RepoWrite, UnfinishedOperation};
+use git_tailor::repo::{DiscardedOperation, RepoWrite, RestoreAdvice};
 
 use crate::cli::Cli;
 use crate::{open_repo, session_lock};
@@ -40,8 +40,8 @@ pub fn clean_journal(cli: &Cli) -> Result<()> {
         "Cleaned git-tailor state: removed {} ref(s){journal_note}.",
         summary.refs_removed
     );
-    if let Some(unfinished) = &summary.unfinished {
-        println!("{}", way_back(unfinished));
+    if let Some(discarded) = &summary.discarded_operation {
+        println!("{}", way_back(discarded));
     }
     // Ahead of the count below, which the kept trees are part of: this is what
     // says where they came from. Only when there are some: a journal whose
@@ -66,26 +66,26 @@ pub fn clean_journal(cli: &Cli) -> Result<()> {
 }
 
 /// How to undo what a discarded operation had done to its branch.
-fn way_back(unfinished: &UnfinishedOperation) -> String {
-    let UnfinishedOperation {
+fn way_back(discarded: &DiscardedOperation) -> String {
+    let DiscardedOperation {
         operation,
         branch,
         original_tip,
-        left,
-    } = unfinished;
-    match left {
-        LeftBranch::PartWay => format!(
+        restore_advice,
+    } = discarded;
+    match restore_advice {
+        RestoreAdvice::ResetBranch => format!(
             "Discarded an interrupted {operation}, which left {branch} part-way rewritten: \
              commits may be missing from it. To go back to where it was, check out \
              {branch} and run this, which also discards uncommitted changes:\n    \
              git reset --hard {original_tip}"
         ),
-        LeftBranch::Moved => format!(
+        RestoreAdvice::CompareFirst => format!(
             "Discarded an interrupted {operation}. Commits may be missing from {branch}, \
              which may also have new ones since. Compare it with where it was before:\n    \
              git log {original_tip}"
         ),
-        LeftBranch::Deleted => format!(
+        RestoreAdvice::RecreateBranch => format!(
             "Discarded an interrupted {operation} on {branch}, which no longer exists. \
              To bring it back as it was before:\n    \
              git branch {branch} {original_tip}"

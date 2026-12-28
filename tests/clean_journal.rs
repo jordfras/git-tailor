@@ -19,7 +19,7 @@
 mod common;
 
 use common::prelude::*;
-use git_tailor::repo::{LeftBranch, UnfinishedOperation, WorktreeSource};
+use git_tailor::repo::{DiscardedOperation, RestoreAdvice, WorktreeSource};
 
 fn head_oid(test: &common::TestRepo) -> git2::Oid {
     test.repo.head().unwrap().target().unwrap()
@@ -476,12 +476,12 @@ fn clean_refuses_rather_than_sweeping_a_fold_it_could_not_rescue() {
 }
 
 /// Left part-way on `branch`.
-fn unfinished(operation: &str, branch: &str, original_tip: git2::Oid) -> UnfinishedOperation {
-    UnfinishedOperation {
+fn discarded(operation: &str, branch: &str, original_tip: git2::Oid) -> DiscardedOperation {
+    DiscardedOperation {
         operation: operation.to_string(),
         branch: branch.to_string(),
         original_tip: Oid::from(original_tip),
-        left: LeftBranch::PartWay,
+        restore_advice: RestoreAdvice::ResetBranch,
     }
 }
 
@@ -503,7 +503,10 @@ fn clean_says_where_the_branch_was_before_an_interrupted_edit() {
 
     let summary = git_repo.clean_journal().unwrap();
 
-    assert_eq!(summary.unfinished, Some(unfinished("edit", "main", second)));
+    assert_eq!(
+        summary.discarded_operation,
+        Some(discarded("edit", "main", second))
+    );
 }
 
 /// Cleaned from another branch, which is neither the one to name nor to compare.
@@ -524,7 +527,10 @@ fn clean_says_where_the_branch_was_before_an_interrupted_drop() {
     let summary = git_repo.clean_journal().unwrap();
 
     assert_eq!(test.repo.refname_to_id("refs/heads/main").unwrap(), base);
-    assert_eq!(summary.unfinished, Some(unfinished("drop", "main", second)));
+    assert_eq!(
+        summary.discarded_operation,
+        Some(discarded("drop", "main", second))
+    );
 }
 
 /// Not the temporary commit the conflict itself started from.
@@ -538,8 +544,8 @@ fn clean_says_where_the_branch_was_before_an_interrupted_fold() {
     let summary = git_repo.clean_journal().unwrap();
 
     assert_eq!(
-        summary.unfinished,
-        Some(unfinished("squash of unstaged changes", "main", second))
+        summary.discarded_operation,
+        Some(discarded("squash of unstaged changes", "main", second))
     );
 }
 
@@ -555,10 +561,10 @@ fn clean_says_where_the_branch_was_when_the_journal_cannot_be_read() {
     let summary = git_repo.clean_journal().unwrap();
 
     assert_eq!(
-        summary.unfinished,
-        Some(UnfinishedOperation {
-            left: LeftBranch::Moved,
-            ..unfinished("operation", "the branch", second)
+        summary.discarded_operation,
+        Some(DiscardedOperation {
+            restore_advice: RestoreAdvice::CompareFirst,
+            ..discarded("operation", "the branch", second)
         }),
         "nothing says whether the branch is as the operation left it"
     );
@@ -576,7 +582,7 @@ fn clean_has_nothing_to_say_about_a_branch_already_back() {
         .reference("refs/heads/main", second, true, "back")
         .unwrap();
 
-    assert_eq!(git_repo.clean_journal().unwrap().unfinished, None);
+    assert_eq!(git_repo.clean_journal().unwrap().discarded_operation, None);
 }
 
 /// A drop of `first` paused in a conflict, which leaves `main` on `base`.
@@ -601,7 +607,10 @@ fn clean_has_nothing_to_say_about_a_branch_restored_and_built_on() {
     reset_hard(&test, second);
     test.commit_file("b.txt", "b\n", "newer");
 
-    assert_eq!(test.git_repo().clean_journal().unwrap().unfinished, None);
+    assert_eq!(
+        test.git_repo().clean_journal().unwrap().discarded_operation,
+        None
+    );
 }
 
 #[test]
@@ -611,10 +620,10 @@ fn clean_tells_a_branch_that_moved_from_one_left_part_way() {
     test.commit_file("b.txt", "b\n", "newer");
 
     assert_eq!(
-        test.git_repo().clean_journal().unwrap().unfinished,
-        Some(UnfinishedOperation {
-            left: LeftBranch::Moved,
-            ..unfinished("drop", "main", second)
+        test.git_repo().clean_journal().unwrap().discarded_operation,
+        Some(DiscardedOperation {
+            restore_advice: RestoreAdvice::CompareFirst,
+            ..discarded("drop", "main", second)
         })
     );
 }
@@ -634,10 +643,10 @@ fn clean_tells_when_the_branch_is_gone() {
         .unwrap();
 
     assert_eq!(
-        test.git_repo().clean_journal().unwrap().unfinished,
-        Some(UnfinishedOperation {
-            left: LeftBranch::Deleted,
-            ..unfinished("drop", "main", second)
+        test.git_repo().clean_journal().unwrap().discarded_operation,
+        Some(DiscardedOperation {
+            restore_advice: RestoreAdvice::RecreateBranch,
+            ..discarded("drop", "main", second)
         })
     );
 }
@@ -659,5 +668,8 @@ fn clean_does_not_take_an_older_folds_start_for_the_operations_own() {
 
     let summary = git_repo.clean_journal().unwrap();
 
-    assert_eq!(summary.unfinished, Some(unfinished("drop", "main", head)));
+    assert_eq!(
+        summary.discarded_operation,
+        Some(discarded("drop", "main", head))
+    );
 }

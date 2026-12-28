@@ -20,7 +20,7 @@ use bstr::BString;
 
 use std::path::PathBuf;
 
-use super::{Git2Repo, conflict, interrupted, journal, split_op};
+use super::{Git2Repo, conflict, interrupted_operation, journal, split_op};
 use crate::fragmap::FragMapProgress;
 use crate::repo::{CommitRange, RepoRead};
 
@@ -248,8 +248,8 @@ impl RepoRead for Git2Repo {
         journal::has_entries(self)
     }
 
-    fn interrupted(&self) -> Result<Option<crate::repo::Interrupted>> {
-        interrupted::interrupted(self)
+    fn interrupted_operation(&self) -> Result<Option<crate::repo::InterruptedOperation>> {
+        interrupted_operation::find_interrupted_operation(self)
     }
 }
 

@@ -22,7 +22,7 @@
 
 use git_tailor::app::{AppMode, AppState};
 use git_tailor::repo::{
-    AutostashRestore, ConflictState, GitRepo, InProgress, JournalStatus, LiftedRow, Standing,
+    AutostashRestore, BranchStatus, ConflictState, GitRepo, InProgress, JournalStatus, LiftedRow,
     StashConflictState,
 };
 
@@ -79,14 +79,14 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
 
     // Not even the auto-stash is restored: it belongs to that operation. An
     // unreadable journal is reported below.
-    let interrupted = git_repo.interrupted().ok().flatten();
+    let interrupted = git_repo.interrupted_operation().ok().flatten();
     if let Some(waiting) = &interrupted
-        && waiting.standing == Standing::Elsewhere
+        && waiting.branch_status == BranchStatus::NotCheckedOut
     {
         app.set_error_message(waiting.to_string());
         return;
     }
-    let outdated = interrupted.is_none_or(|it| it.standing == Standing::Outdated);
+    let outdated = interrupted.is_none_or(|it| it.branch_status == BranchStatus::MovedOn);
 
     // Set when a recovered Edit's abort fails, so the branch is left wherever
     // the crash left it rather than back at the edit's original tip — the
@@ -716,7 +716,7 @@ mod tests {
         ] {
             let mut repo = MockRepo {
                 journal: Some(journal),
-                elsewhere: true,
+                branch_status: Some(BranchStatus::NotCheckedOut),
                 ..Default::default()
             };
             let app = recover(&mut repo);

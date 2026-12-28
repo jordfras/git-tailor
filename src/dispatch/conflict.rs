@@ -76,7 +76,7 @@ pub(crate) fn settle_before_force_quit(git_repo: &mut impl GitRepo, app: &AppSta
         let _ = git_repo.rebase_abort(state);
     }
     // One still to be recovered needs its auto-stash then, on its own branch.
-    if matches!(git_repo.interrupted(), Ok(None)) {
+    if matches!(git_repo.interrupted_operation(), Ok(None)) {
         let _ = git_repo.autostash_restore();
     }
 }

@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! See `RepoRead::refuse_if_interrupted`: refused before anything is
+//! See `RepoRead::refuse_if_operation_interrupted`: refused before anything is
 //! stashed.
 
 use super::*;
 use crate::dispatch::conflict::settle_before_force_quit;
 use crate::dispatch::staging::handle_stage_all;
-use git_tailor::repo::{ConflictState, EditInProgress, InProgress};
+use git_tailor::repo::{BranchStatus, ConflictState, EditInProgress, InProgress};
 
 fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
     let mut repo = MockRepo {
@@ -26,7 +26,7 @@ fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
             branch_refname: "refs/heads/feature".to_string(),
             ..make_conflict_state()
         }))),
-        elsewhere: true,
+        branch_status: Some(BranchStatus::NotCheckedOut),
         ..MockRepo::default()
     };
     let mut app = app_on_branch();
@@ -80,10 +80,10 @@ fn staging_is_refused() {
 /// The auto-stash belongs to the operation that is still to be recovered.
 #[test]
 fn force_quitting_leaves_its_auto_stash_alone() {
-    for elsewhere in [true, false] {
+    for branch_status in [BranchStatus::CheckedOut, BranchStatus::NotCheckedOut] {
         let mut repo = MockRepo {
             journal: Some(InProgress::Edit(EditInProgress::default())),
-            elsewhere,
+            branch_status: Some(branch_status),
             ..MockRepo::default()
         };
         settle_before_force_quit(&mut repo, &app_on_branch());

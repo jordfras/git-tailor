@@ -22,8 +22,8 @@ use bstr::BStr;
 use git_tailor::Oid;
 use git_tailor::app::SquashMode;
 use git_tailor::repo::{
-    CommitRange, ConflictState, InProgress, Interrupted, RebaseOutcome, RepoRead, RepoWrite,
-    SquashContext, Standing,
+    BranchStatus, CommitRange, ConflictState, InProgress, InterruptedOperation, RebaseOutcome,
+    RepoRead, RepoWrite, SquashContext,
 };
 use git_tailor::{CommitDiff, CommitInfo};
 
@@ -101,8 +101,9 @@ pub(crate) struct MockRepo {
     pub(crate) rescue_ok: bool,
     /// What `read_journal` answers, for the startup-recovery tests.
     pub(crate) journal: Option<git_tailor::repo::InProgress>,
-    /// Whether the operation in `journal` is waiting on another branch.
-    pub(crate) elsewhere: bool,
+    /// The status of the branch of the operation in `journal`, or `None` to compare
+    /// it with `head_oid`.
+    pub(crate) branch_status: Option<BranchStatus>,
     /// When set, the journal reads back as unreadable, with this as the reason.
     pub(crate) journal_corrupt: Option<String>,
     /// When set, the journal reads back as written by a newer format version.
@@ -226,7 +227,7 @@ impl Default for MockRepo {
             recorded_lifted: None,
             rescue_ok: true,
             journal: None,
-            elsewhere: false,
+            branch_status: None,
             journal_corrupt: None,
             journal_newer_version: None,
             no_identity: false,
@@ -377,7 +378,7 @@ impl RepoRead for MockRepo {
         unimplemented!()
     }
 
-    fn interrupted(&self) -> anyhow::Result<Option<Interrupted>> {
+    fn interrupted_operation(&self) -> anyhow::Result<Option<InterruptedOperation>> {
         let Some(record) = self.journal.clone() else {
             return Ok(None);
         };
@@ -387,12 +388,16 @@ impl RepoRead for MockRepo {
             InProgress::WorktreeSquash(fold) => Some(&fold.temp_oid),
         };
         let as_left = left_at.is_none_or(|tip| self.head_oid().is_ok_and(|head| head == *tip));
-        let standing = match (self.elsewhere, as_left) {
-            (true, _) => Standing::Elsewhere,
-            (false, true) => Standing::Here,
-            (false, false) => Standing::Outdated,
+        let compared = if as_left {
+            BranchStatus::CheckedOut
+        } else {
+            BranchStatus::MovedOn
         };
-        Ok(Some(Interrupted { record, standing }))
+        let branch_status = self.branch_status.unwrap_or(compared);
+        Ok(Some(InterruptedOperation {
+            record,
+            branch_status,
+        }))
     }
 }
 
@@ -480,7 +485,7 @@ impl RepoWrite for MockRepo {
             journal_removed: false,
             rescue_refs_kept: 0,
             trees_rescued: None,
-            unfinished: None,
+            discarded_operation: None,
         })
     }
     fn rescued_trees(&self) -> anyhow::Result<Vec<git_tailor::repo::RescuedTree>> {

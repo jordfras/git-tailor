@@ -196,7 +196,7 @@ impl RepoRead for StubRepo {
     fn has_journal_entries(&self) -> Result<bool> {
         unimplemented!()
     }
-    fn interrupted(&self) -> Result<Option<git_tailor::repo::Interrupted>> {
+    fn interrupted_operation(&self) -> Result<Option<git_tailor::repo::InterruptedOperation>> {
         unimplemented!()
     }
 }

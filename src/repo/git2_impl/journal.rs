@@ -805,14 +805,14 @@ pub(super) fn in_progress(repo: &Git2Repo) -> Result<Option<InProgress>> {
 }
 
 /// The operation a run would leave interrupted if it died now.
-pub(super) fn interrupted(repo: &Git2Repo) -> Result<Option<InProgress>> {
-    Ok(interrupted_in(load_doc(repo)?))
+pub(super) fn interrupted_record(repo: &Git2Repo) -> Result<Option<InProgress>> {
+    Ok(interrupted_record_in(load_doc(repo)?))
 }
 
 /// A snapshot with no paused operation is a squash that has lifted the
 /// working-tree row into its temporary commit but not reached a conflict or
 /// completion, which is a phase of its own to recover.
-fn interrupted_in(doc: JournalDoc) -> Option<InProgress> {
+fn interrupted_record_in(doc: JournalDoc) -> Option<InProgress> {
     doc.in_progress
         .or(doc.worktree_source.map(InProgress::WorktreeSquash))
 }
@@ -883,7 +883,7 @@ pub(super) fn clean(repo: &mut Git2Repo) -> Result<JournalCleanSummary> {
         // The caller knows whether the journal could be read; this does not.
         trees_rescued: None,
         // Read from what is gone by now, so also the caller's to fill in.
-        unfinished: None,
+        discarded_operation: None,
     })
 }
 
@@ -1484,7 +1484,7 @@ fn invalid_json(path: &std::path::Path, e: &serde_json::Error) -> JournalStatus 
 }
 
 fn classify(doc: JournalDoc) -> JournalStatus {
-    match interrupted_in(doc) {
+    match interrupted_record_in(doc) {
         Some(record) => JournalStatus::Recovered(Box::new(record)),
         None => JournalStatus::None,
     }

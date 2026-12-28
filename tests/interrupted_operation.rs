@@ -20,13 +20,13 @@ mod common;
 
 use common::prelude::*;
 use git_tailor::repo::{
-    EditInProgress, InProgress, Interrupted, JournalStatus, Standing, WorktreeSource,
+    BranchStatus, EditInProgress, InProgress, InterruptedOperation, JournalStatus, WorktreeSource,
 };
 
 /// The operation and its branch, if it is waiting on another one.
-fn elsewhere(test: &common::TestRepo) -> Option<(String, String)> {
-    let interrupted = test.git_repo().interrupted().unwrap()?;
-    (interrupted.standing == Standing::Elsewhere).then(|| {
+fn waiting_on_other_branch(test: &common::TestRepo) -> Option<(String, String)> {
+    let interrupted = test.git_repo().interrupted_operation().unwrap()?;
+    (interrupted.branch_status == BranchStatus::NotCheckedOut).then(|| {
         (
             interrupted.record.operation(),
             interrupted.branch().to_string(),
@@ -34,7 +34,7 @@ fn elsewhere(test: &common::TestRepo) -> Option<(String, String)> {
     })
 }
 
-fn on_feature(operation: &str) -> Option<(String, String)> {
+fn waiting_on_feature(operation: &str) -> Option<(String, String)> {
     Some((operation.to_string(), "feature".to_string()))
 }
 
@@ -51,35 +51,35 @@ fn feature_past_main() -> (common::TestRepo, [Oid; 2]) {
 }
 
 #[test]
-fn an_edit_is_elsewhere_on_another_branch_only() {
+fn an_edit_waits_when_another_branch_is_checked_out() {
     let (test, [edited, head]) = feature_past_main();
     test.git_repo().begin_edit(&edited, &head).unwrap();
-    assert_eq!(elsewhere(&test), None);
+    assert_eq!(waiting_on_other_branch(&test), None);
 
     test.repo.set_head("refs/heads/main").unwrap();
-    assert_eq!(elsewhere(&test), on_feature("edit"));
+    assert_eq!(waiting_on_other_branch(&test), waiting_on_feature("edit"));
 }
 
 /// A rebase in the edit's shell detaches HEAD.
 #[test]
-fn an_edit_is_not_elsewhere_on_a_detached_head() {
+fn an_edit_does_not_wait_on_a_detached_head() {
     let (test, [edited, head]) = feature_past_main();
     test.git_repo().begin_edit(&edited, &head).unwrap();
     test.repo
         .set_head_detached(git2::Oid::from(&edited))
         .unwrap();
-    assert_eq!(elsewhere(&test), None);
+    assert_eq!(waiting_on_other_branch(&test), None);
 }
 
 /// Dropping the first commit leaves `feature` on the very commit `main` is on.
 #[test]
-fn a_conflict_is_elsewhere_on_another_branch_on_the_same_commit() {
+fn a_conflict_waits_when_another_branch_on_the_same_commit_is_checked_out() {
     let (test, [dropped, head]) = feature_past_main();
     expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
-    assert_eq!(elsewhere(&test), None);
+    assert_eq!(waiting_on_other_branch(&test), None);
 
     test.repo.set_head("refs/heads/main").unwrap();
-    assert_eq!(elsewhere(&test), on_feature("drop"));
+    assert_eq!(waiting_on_other_branch(&test), waiting_on_feature("drop"));
 }
 
 /// Recovery discards such a record, whichever branch it is found from.
@@ -96,18 +96,21 @@ fn a_conflict_whose_branch_has_moved_on_is_not_waiting() {
             "moved on",
         )
         .unwrap();
-    assert_eq!(elsewhere(&test), None);
+    assert_eq!(waiting_on_other_branch(&test), None);
 }
 
 #[test]
-fn a_fold_is_elsewhere_on_another_branch() {
+fn a_fold_waits_when_another_branch_is_checked_out() {
     let (test, _) = feature_past_main();
     test.write_file("a.txt", "changed\n");
     common::lift_at_head(&mut test.git_repo(), WorktreeSource::Unstaged).unwrap();
-    assert_eq!(elsewhere(&test), None);
+    assert_eq!(waiting_on_other_branch(&test), None);
 
     test.repo.set_head("refs/heads/main").unwrap();
-    assert_eq!(elsewhere(&test), on_feature("squash of unstaged changes"));
+    assert_eq!(
+        waiting_on_other_branch(&test),
+        waiting_on_feature("squash of unstaged changes")
+    );
 }
 
 /// Recording a second operation would lose the first.
@@ -122,16 +125,16 @@ fn no_operation_starts_while_another_branch_waits() {
 
     assert!(refused.to_string().contains("feature"), "{refused:#}");
     assert_eq!(test.git_repo().head_oid().unwrap(), tip);
-    assert_eq!(elsewhere(&test), on_feature("edit"));
+    assert_eq!(waiting_on_other_branch(&test), waiting_on_feature("edit"));
 }
 
 /// Discarding the journal leaves the branch as the interruption did, without
 /// the commits the operation had yet to put back.
 #[test]
 fn the_way_out_is_to_recover_not_to_discard() {
-    let message = Interrupted {
+    let message = InterruptedOperation {
         record: InProgress::Edit(EditInProgress::default()),
-        standing: Standing::Elsewhere,
+        branch_status: BranchStatus::NotCheckedOut,
     }
     .to_string();
     assert!(message.contains("switch there and run gt"), "{message}");
@@ -147,11 +150,11 @@ fn rename(test: &common::TestRepo, from: &str, to: &str) {
 }
 
 /// What startup does before it looks for something to recover.
-fn standing_at_startup(test: &common::TestRepo) -> (Standing, String) {
+fn status_at_startup(test: &common::TestRepo) -> (BranchStatus, String) {
     let mut git_repo = test.git_repo();
     git_repo.prune_stale_journal().unwrap();
-    let interrupted = git_repo.interrupted().unwrap().unwrap();
-    (interrupted.standing, interrupted.branch().to_string())
+    let interrupted = git_repo.interrupted_operation().unwrap().unwrap();
+    (interrupted.branch_status, interrupted.branch().to_string())
 }
 
 #[test]
@@ -160,8 +163,8 @@ fn a_conflict_follows_its_renamed_branch() {
     expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
     rename(&test, "feature", "topic");
     assert_eq!(
-        standing_at_startup(&test),
-        (Standing::Here, "topic".to_string())
+        status_at_startup(&test),
+        (BranchStatus::CheckedOut, "topic".to_string())
     );
 
     let JournalStatus::Recovered(record) = test.git_repo().read_journal().unwrap() else {
@@ -180,8 +183,8 @@ fn an_edit_follows_its_renamed_branch() {
     test.git_repo().begin_edit(&edited, &head).unwrap();
     rename(&test, "feature", "topic");
     assert_eq!(
-        standing_at_startup(&test),
-        (Standing::Here, "topic".to_string())
+        status_at_startup(&test),
+        (BranchStatus::CheckedOut, "topic".to_string())
     );
 
     test.git_repo().abort_edit().unwrap();
@@ -201,8 +204,8 @@ fn a_deleted_branch_with_an_edit_waiting_is_recreated() {
         .delete()
         .unwrap();
     assert_eq!(
-        standing_at_startup(&test),
-        (Standing::Elsewhere, "feature".to_string())
+        status_at_startup(&test),
+        (BranchStatus::NotCheckedOut, "feature".to_string())
     );
     assert_eq!(
         test.repo.refname_to_id("refs/heads/feature").unwrap(),
@@ -227,5 +230,5 @@ fn no_operation_replaces_a_conflict_on_its_own_branch() {
     let refused = test.git_repo().drop_commit(&kept, &kept).unwrap_err();
 
     assert!(refused.to_string().contains("restart gt"), "{refused:#}");
-    assert!(test.git_repo().interrupted().unwrap().is_some());
+    assert!(test.git_repo().interrupted_operation().unwrap().is_some());
 }

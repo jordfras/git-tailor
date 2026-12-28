@@ -44,7 +44,7 @@ mod drop_op;
 mod edit_op;
 mod guards;
 mod hunks;
-mod interrupted;
+mod interrupted_operation;
 mod journal;
 mod lift_op;
 mod move_op;
@@ -366,11 +366,11 @@ impl RepoWrite for Git2Repo {
             Err(_) => Some(journal::rescue_pinned_trees(self).context(still_pinned)?),
         };
 
-        let unfinished = interrupted::unfinished(self);
+        let discarded_operation = interrupted_operation::describe_discarded_operation(self);
 
         Ok(super::JournalCleanSummary {
             trees_rescued,
-            unfinished,
+            discarded_operation,
             ..journal::clean(self)?
         })
     }
