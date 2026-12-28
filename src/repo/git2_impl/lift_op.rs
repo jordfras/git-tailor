@@ -326,14 +326,14 @@ pub(super) fn continue_carry(
     // tree, and a checkout over it would be a no-op at best.
     repo.set_index_tree(index_tree)?;
 
-    journal::record_mixed_undo(
+    journal::record_undo(
         repo,
-        &state.operation_label,
-        journal::MixedUndo {
-            tip_before: &lifted.tip_before,
-            tip_after: &tip_after,
-            index_tree_before: &lifted.index_tree_before,
-            index_tree_after: &Oid::from(index_tree),
+        journal::UndoRecord::MixedReset {
+            label: state.operation_label.clone(),
+            tip_before: lifted.tip_before.clone(),
+            tip_after,
+            index_tree_before: lifted.index_tree_before.clone(),
+            index_tree_after: Oid::from(index_tree),
         },
     )?;
     journal::set_worktree_source(repo, None)?;

@@ -193,18 +193,25 @@ impl Git2Repo {
             label, tip_before, ..
         } = *rewrite;
         if matches!(started_from, StartedFrom::UserChanges) || !self.is_worktree_dirty()? {
-            return journal::record_undo(self, label, tip_before, tip);
+            return journal::record_undo(
+                self,
+                journal::UndoRecord::RefMove {
+                    label: label.to_string(),
+                    tip_before: tip_before.clone(),
+                    tip_after: tip.clone(),
+                },
+            );
         }
         let index_tree = journal::current_index_tree(self)?;
         let tree_before = Oid::from(self.commit_tree_id(git2::Oid::from(tip_before))?);
-        journal::record_mixed_undo(
+        journal::record_undo(
             self,
-            label,
-            journal::MixedUndo {
-                tip_before,
-                tip_after: tip,
-                index_tree_before: &tree_before,
-                index_tree_after: &index_tree,
+            journal::UndoRecord::MixedReset {
+                label: label.to_string(),
+                tip_before: tip_before.clone(),
+                tip_after: tip.clone(),
+                index_tree_before: tree_before,
+                index_tree_after: index_tree,
             },
         )
     }
@@ -226,14 +233,14 @@ impl Git2Repo {
             index.read(true).context("failed to refresh index")?;
             Oid::from(index.write_tree().context("failed to write index tree")?)
         };
-        journal::record_mixed_undo(
+        journal::record_undo(
             self,
-            label,
-            journal::MixedUndo {
-                tip_before: &snapshot.tip_before,
-                tip_after: &tip_after,
-                index_tree_before: &snapshot.index_tree_before,
-                index_tree_after: &index_tree_after,
+            journal::UndoRecord::MixedReset {
+                label: label.to_string(),
+                tip_before: snapshot.tip_before.clone(),
+                tip_after,
+                index_tree_before: snapshot.index_tree_before.clone(),
+                index_tree_after,
             },
         )
     }
@@ -283,14 +290,14 @@ impl Git2Repo {
                 return Ok(Some(state));
             }
         };
-        journal::record_mixed_undo(
+        journal::record_undo(
             self,
-            label,
-            journal::MixedUndo {
-                tip_before: &snapshot.tip_before,
-                tip_after: &tip_after,
-                index_tree_before: &snapshot.index_tree_before,
-                index_tree_after: &index_tree_after,
+            journal::UndoRecord::MixedReset {
+                label: label.to_string(),
+                tip_before: snapshot.tip_before.clone(),
+                tip_after,
+                index_tree_before: snapshot.index_tree_before.clone(),
+                index_tree_after,
             },
         )?;
         journal::set_worktree_source(self, None)?;
@@ -321,7 +328,14 @@ impl Git2Repo {
         if let Ok(after) = self.head_oid()
             && &after != tip_before
         {
-            journal::record_undo(self, label, tip_before, &after)?;
+            journal::record_undo(
+                self,
+                journal::UndoRecord::RefMove {
+                    label: label.to_string(),
+                    tip_before: tip_before.clone(),
+                    tip_after: after,
+                },
+            )?;
         }
         Ok(())
     }
@@ -341,7 +355,15 @@ impl Git2Repo {
         if before == after {
             return Ok(crate::repo::StageOutcome::NoOp);
         }
-        journal::record_index_undo(self, label, &head, &before, &after)?;
+        journal::record_undo(
+            self,
+            journal::UndoRecord::IndexChange {
+                label: label.to_string(),
+                head,
+                index_tree_before: before,
+                index_tree_after: after,
+            },
+        )?;
         Ok(crate::repo::StageOutcome::Changed)
     }
 }

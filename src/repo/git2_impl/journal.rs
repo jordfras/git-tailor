@@ -213,7 +213,7 @@ const MAX_UNDO_DEPTH: usize = 50;
 /// Tagged on `kind` so the flavors stay self-describing on disk.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "kind")]
-enum UndoRecord {
+pub(super) enum UndoRecord {
     /// A history-rewriting op: restoring `tip_before` undoes it, `tip_after`
     /// redoes it. Undo/redo check the restored tip out (hard ref move).
     RefMove {
@@ -1013,93 +1013,10 @@ pub(super) fn drop_rescued_trees(repo: &mut Git2Repo, refnames: &[String]) -> Re
     Ok(removed)
 }
 
-/// Push a completed history-rewriting operation onto the undo stack.
-pub(super) fn record_undo(
-    repo: &mut Git2Repo,
-    label: &str,
-    tip_before: &Oid,
-    tip_after: &Oid,
-) -> Result<()> {
-    push_undo(
-        repo,
-        UndoRecord::RefMove {
-            label: label.to_string(),
-            tip_before: tip_before.clone(),
-            tip_after: tip_after.clone(),
-        },
-    )
-}
-
-/// Push a completed index-only operation (stage/unstage all) onto the undo stack.
-pub(super) fn record_index_undo(
-    repo: &mut Git2Repo,
-    label: &str,
-    head: &Oid,
-    index_tree_before: &Oid,
-    index_tree_after: &Oid,
-) -> Result<()> {
-    push_undo(
-        repo,
-        UndoRecord::IndexChange {
-            label: label.to_string(),
-            head: head.clone(),
-            index_tree_before: index_tree_before.clone(),
-            index_tree_after: index_tree_after.clone(),
-        },
-    )
-}
-
-/// Push a completed commit-staged operation onto the undo stack.
-pub(super) fn record_commit_undo(
-    repo: &mut Git2Repo,
-    label: &str,
-    tip_before: &Oid,
-    tip_after: &Oid,
-) -> Result<()> {
-    push_undo(
-        repo,
-        UndoRecord::Commit {
-            label: label.to_string(),
-            tip_before: tip_before.clone(),
-            tip_after: tip_after.clone(),
-        },
-    )
-}
-
-/// What a completed working-tree-sourced squash moved, for
-/// [`record_mixed_undo`].
-///
-/// Named fields because all four are OIDs, and swapping a before for an after
-/// would still typecheck while recording an undo entry that runs backwards.
-pub(super) struct MixedUndo<'a> {
-    pub tip_before: &'a Oid,
-    pub tip_after: &'a Oid,
-    pub index_tree_before: &'a Oid,
-    pub index_tree_after: &'a Oid,
-}
-
-/// Push a completed working-tree-sourced squash onto the undo stack.
-pub(super) fn record_mixed_undo(
-    repo: &mut Git2Repo,
-    label: &str,
-    moved: MixedUndo<'_>,
-) -> Result<()> {
-    push_undo(
-        repo,
-        UndoRecord::MixedReset {
-            label: label.to_string(),
-            tip_before: moved.tip_before.clone(),
-            tip_after: moved.tip_after.clone(),
-            index_tree_before: moved.index_tree_before.clone(),
-            index_tree_after: moved.index_tree_after.clone(),
-        },
-    )
-}
-
 /// Append a record to the undo stack, clearing the redo stack (a new action
 /// invalidates redo) and whatever belongs to another branch, and capping the
 /// depth.
-fn push_undo(repo: &mut Git2Repo, record: UndoRecord) -> Result<()> {
+pub(super) fn record_undo(repo: &mut Git2Repo, record: UndoRecord) -> Result<()> {
     let mut doc = load_doc(repo)?;
     // Naming the branch vouches for every entry, so one of unknown origin goes.
     if doc.undo_branch.is_none() || on_another_branch(repo, &doc) {

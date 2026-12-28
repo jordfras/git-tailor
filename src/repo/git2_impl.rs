@@ -404,7 +404,14 @@ impl RepoWrite for Git2Repo {
         match commit_staged_op::commit_staged(self, message)? {
             None => Ok(super::CommitOutcome::NothingStaged),
             Some(after) => {
-                journal::record_commit_undo(self, "Commit", &before, &after)?;
+                journal::record_undo(
+                    self,
+                    journal::UndoRecord::Commit {
+                        label: "Commit".to_string(),
+                        tip_before: before,
+                        tip_after: after,
+                    },
+                )?;
                 Ok(super::CommitOutcome::Committed)
             }
         }
