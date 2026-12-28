@@ -402,22 +402,54 @@ impl InProgress {
     }
 }
 
-/// An interrupted operation on a branch that is not checked out.
+/// An operation the journal says was interrupted, and whether that still
+/// describes the repository. Everything that acts on such an operation asks
+/// this, so that they agree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterruptedElsewhere {
-    /// What was interrupted, as in "interrupted drop".
-    pub operation: String,
-    /// The branch it is on, by its short name.
-    pub branch: String,
+pub struct Interrupted {
+    pub record: InProgress,
+    pub standing: Standing,
 }
 
-impl std::fmt::Display for InterruptedElsewhere {
+/// How an interrupted operation relates to what is checked out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Its branch is checked out, and as the operation left it.
+    Here,
+    /// It is waiting on another branch. Recovering it from here would write to a
+    /// branch and a working tree it has nothing to do with.
+    Elsewhere,
+    /// Its branch has moved on, so there is nothing left to go back to.
+    Outdated,
+}
+
+impl Interrupted {
+    /// The branch it is on, by its short name.
+    pub fn branch(&self) -> &str {
+        short_branch(self.record.branch_refname())
+    }
+}
+
+/// `refname` as the user knows it.
+fn short_branch(refname: &str) -> &str {
+    refname.strip_prefix("refs/heads/").unwrap_or(refname)
+}
+
+impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { operation, branch } = self;
-        write!(
-            f,
-            "Interrupted {operation} waiting on {branch}: switch there and run gt to recover it"
-        )
+        let operation = self.record.operation();
+        match self.standing {
+            Standing::Here => write!(
+                f,
+                "Interrupted {operation} not recovered: set your changes aside and restart gt"
+            ),
+            Standing::Elsewhere => write!(
+                f,
+                "Interrupted {operation} waiting on {}: switch there and run gt to recover it",
+                self.branch()
+            ),
+            Standing::Outdated => write!(f, "Interrupted {operation} is out of date"),
+        }
     }
 }
 
@@ -717,24 +749,23 @@ pub trait RepoRead {
     /// Whether the journal holds anything to recover, undo or redo.
     fn has_journal_entries(&self) -> Result<bool>;
 
-    /// The interrupted operation in the journal, if it is waiting on another
-    /// branch than the one checked out. Recovering it from here would write to
-    /// a branch and a working tree it has nothing to do with.
-    fn interrupted_elsewhere(&self) -> Result<Option<InterruptedElsewhere>>;
-
-    /// Whether the journal holds an edit. Outside the edit itself, that is one
-    /// startup recovery could not abort.
-    fn has_unfinished_edit(&self) -> Result<bool>;
+    /// The interrupted operation in the journal, if any.
+    fn interrupted(&self) -> Result<Option<Interrupted>>;
 
     /// Refuse to start an operation while an interrupted one is waiting to be
     /// recovered: the journal holds one, and recording a second would lose the
     /// first.
     fn refuse_if_interrupted(&self) -> Result<()> {
-        if let Some(waiting) = self.interrupted_elsewhere()? {
-            anyhow::bail!("{waiting}");
-        }
-        if self.has_unfinished_edit()? {
-            anyhow::bail!("Interrupted edit not recovered: set your changes aside and restart gt");
+        let Some(interrupted) = self.interrupted()? else {
+            return Ok(());
+        };
+        let refuses = match interrupted.standing {
+            Standing::Elsewhere => true,
+            Standing::Here => matches!(interrupted.record, InProgress::Edit(_)),
+            Standing::Outdated => false,
+        };
+        if refuses {
+            anyhow::bail!("{interrupted}");
         }
         Ok(())
     }

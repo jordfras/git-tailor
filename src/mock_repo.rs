@@ -22,7 +22,8 @@ use bstr::BStr;
 use git_tailor::Oid;
 use git_tailor::app::SquashMode;
 use git_tailor::repo::{
-    CommitRange, ConflictState, RebaseOutcome, RepoRead, RepoWrite, SquashContext,
+    CommitRange, ConflictState, InProgress, Interrupted, RebaseOutcome, RepoRead, RepoWrite,
+    SquashContext, Standing,
 };
 use git_tailor::{CommitDiff, CommitInfo};
 
@@ -100,8 +101,8 @@ pub(crate) struct MockRepo {
     pub(crate) rescue_ok: bool,
     /// What `read_journal` answers, for the startup-recovery tests.
     pub(crate) journal: Option<git_tailor::repo::InProgress>,
-    /// What `interrupted_elsewhere` answers.
-    pub(crate) elsewhere: Option<git_tailor::repo::InterruptedElsewhere>,
+    /// Whether the operation in `journal` is waiting on another branch.
+    pub(crate) elsewhere: bool,
     /// When set, the journal reads back as unreadable, with this as the reason.
     pub(crate) journal_corrupt: Option<String>,
     /// When set, the journal reads back as written by a newer format version.
@@ -225,7 +226,7 @@ impl Default for MockRepo {
             recorded_lifted: None,
             rescue_ok: true,
             journal: None,
-            elsewhere: None,
+            elsewhere: false,
             journal_corrupt: None,
             journal_newer_version: None,
             no_identity: false,
@@ -376,17 +377,22 @@ impl RepoRead for MockRepo {
         unimplemented!()
     }
 
-    fn interrupted_elsewhere(
-        &self,
-    ) -> anyhow::Result<Option<git_tailor::repo::InterruptedElsewhere>> {
-        Ok(self.elsewhere.clone())
-    }
-
-    fn has_unfinished_edit(&self) -> anyhow::Result<bool> {
-        Ok(matches!(
-            self.journal,
-            Some(git_tailor::repo::InProgress::Edit(_))
-        ))
+    fn interrupted(&self) -> anyhow::Result<Option<Interrupted>> {
+        let Some(record) = self.journal.clone() else {
+            return Ok(None);
+        };
+        let left_at = match &record {
+            InProgress::Edit(_) => None,
+            InProgress::Conflict(state) => Some(&state.new_tip_oid),
+            InProgress::WorktreeSquash(fold) => Some(&fold.temp_oid),
+        };
+        let as_left = left_at.is_none_or(|tip| self.head_oid().is_ok_and(|head| head == *tip));
+        let standing = match (self.elsewhere, as_left) {
+            (true, _) => Standing::Elsewhere,
+            (false, true) => Standing::Here,
+            (false, false) => Standing::Outdated,
+        };
+        Ok(Some(Interrupted { record, standing }))
     }
 }
 

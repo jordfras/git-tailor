@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Git2Repo, journal, lift_op};
 use crate::Oid;
-use crate::repo::{InProgress, InterruptedElsewhere, RepoRead, RepoWrite};
+use crate::repo::{RepoRead, RepoWrite};
 
 /// Why a rewrite cannot go through `merge`.
 pub(super) fn merge_refusal(merge: git2::Oid) -> anyhow::Error {
@@ -130,33 +130,6 @@ impl Git2Repo {
             .name()
             .context("branch ref has no name")?
             .to_string())
-    }
-
-    /// See [`RepoRead::interrupted_elsewhere`].
-    pub(super) fn find_interrupted_elsewhere(&self) -> Result<Option<InterruptedElsewhere>> {
-        let Some(record) = journal::interrupted(self)? else {
-            return Ok(None);
-        };
-        let branch = record.branch_refname();
-        let waiting = match &record {
-            // An edit's shell may leave HEAD detached, which is still the edit.
-            InProgress::Edit(_) => !self.inner.head_detached()?,
-            InProgress::Conflict(state) => self.is_branch_at(branch, &state.new_tip_oid),
-            InProgress::WorktreeSquash(fold) => self.is_branch_at(branch, &fold.temp_oid),
-        };
-        let elsewhere = waiting && self.refuse_if_branch_switched(branch).is_err();
-        Ok(elsewhere.then(|| InterruptedElsewhere {
-            operation: record.operation(),
-            branch: branch.trim_start_matches("refs/heads/").to_string(),
-        }))
-    }
-
-    /// Whether `branch` is still where an operation left it. Once it has moved
-    /// on there is nothing to go back to.
-    pub(super) fn is_branch_at(&self, branch: &str, left_at: &Oid) -> bool {
-        self.inner
-            .refname_to_id(branch)
-            .is_ok_and(|tip| Oid::from(tip) == *left_at)
     }
 
     /// Refuse when HEAD is no longer on the branch a paused operation belongs to.

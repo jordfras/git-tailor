@@ -22,7 +22,7 @@
 
 use git_tailor::app::{AppMode, AppState};
 use git_tailor::repo::{
-    AutostashRestore, ConflictState, GitRepo, InProgress, JournalStatus, LiftedRow,
+    AutostashRestore, ConflictState, GitRepo, InProgress, JournalStatus, LiftedRow, Standing,
     StashConflictState,
 };
 
@@ -79,10 +79,14 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
 
     // Not even the auto-stash is restored: it belongs to that operation. An
     // unreadable journal is reported below.
-    if let Ok(Some(waiting)) = git_repo.interrupted_elsewhere() {
+    let interrupted = git_repo.interrupted().ok().flatten();
+    if let Some(waiting) = &interrupted
+        && waiting.standing == Standing::Elsewhere
+    {
         app.set_error_message(waiting.to_string());
         return;
     }
+    let outdated = interrupted.is_none_or(|it| it.standing == Standing::Outdated);
 
     // Set when a recovered Edit's abort fails, so the branch is left wherever
     // the crash left it rather than back at the edit's original tip — the
@@ -100,8 +104,8 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
     match git_repo.read_journal() {
         Ok(JournalStatus::Recovered(record)) => match *record {
             InProgress::Edit(_) => edit_abort_failed = !recover_edit(git_repo, app),
-            InProgress::WorktreeSquash(snapshot) => recover_fold(git_repo, app, snapshot),
-            InProgress::Conflict(state) => recover_conflict(git_repo, app, *state),
+            InProgress::WorktreeSquash(snapshot) => recover_fold(git_repo, app, snapshot, outdated),
+            InProgress::Conflict(state) => recover_conflict(git_repo, app, *state, outdated),
         },
         // Handled before the TUI starts (see main): those paths bail out early,
         // so reaching here would be a bug. Nothing to do but keep away from the
@@ -179,7 +183,12 @@ fn recover_edit(git_repo: &mut impl GitRepo, app: &mut AppState) -> bool {
 
 /// Unwind an interrupted squash of working-tree changes, or discard its record
 /// when the branch has moved on.
-fn recover_fold(git_repo: &mut impl GitRepo, app: &mut AppState, snapshot: LiftedRow) {
+fn recover_fold(
+    git_repo: &mut impl GitRepo,
+    app: &mut AppState,
+    snapshot: LiftedRow,
+    outdated: bool,
+) {
     // A squash of working-tree changes died between lifting them
     // into a temporary commit and folding it away. Unwinding is
     // lossless — the snapshot holds the exact pre-operation state,
@@ -188,11 +197,7 @@ fn recover_fold(git_repo: &mut impl GitRepo, app: &mut AppState, snapshot: Lifte
     // the repository has moved on without us, and the rewind would
     // take the user's later work with it.
     let label = snapshot.source.label().to_lowercase();
-    let head_matches = git_repo
-        .head_oid()
-        .map(|head| head == snapshot.temp_oid)
-        .unwrap_or(false);
-    if !head_matches {
+    if outdated {
         // The changes this record describes are not on disk — the
         // fold had not put them back yet — so discarding it silently
         // would take uncommitted work with it.
@@ -211,20 +216,17 @@ fn recover_fold(git_repo: &mut impl GitRepo, app: &mut AppState, snapshot: Lifte
 
 /// Offer to resume or abort a paused conflict, or discard its record when the
 /// branch has moved on.
-fn recover_conflict(git_repo: &mut impl GitRepo, app: &mut AppState, state: ConflictState) {
+fn recover_conflict(
+    git_repo: &mut impl GitRepo,
+    app: &mut AppState,
+    state: ConflictState,
+    outdated: bool,
+) {
     // Only offer recovery when the branch is still where the
     // interrupted operation left it; otherwise the journal is stale
     // (history changed outside git-tailor) and resuming or aborting
     // would be unsafe.
-    let on_its_branch = state.branch_refname.is_empty()
-        || git_repo
-            .head_branch()
-            .is_ok_and(|branch| branch == state.branch_refname);
-    let head_matches = on_its_branch
-        && git_repo
-            .head_oid()
-            .is_ok_and(|head| head == state.new_tip_oid);
-    if head_matches {
+    if !outdated {
         app.enter_recover_confirm(state);
     } else {
         // A conflict can have a fold behind it — the snapshot stays
@@ -278,7 +280,7 @@ mod tests {
     use super::*;
     use crate::mock_repo::{MockRepo, make_conflict_state, mock_lifted_row};
     use git_tailor::Oid;
-    use git_tailor::repo::{EditInProgress, InterruptedElsewhere, Resume, WorktreeSource};
+    use git_tailor::repo::{EditInProgress, Resume, WorktreeSource};
 
     /// The OID `MockRepo::head_oid` reports.
     fn mock_head() -> Oid {
@@ -714,16 +716,13 @@ mod tests {
         ] {
             let mut repo = MockRepo {
                 journal: Some(journal),
-                elsewhere: Some(InterruptedElsewhere {
-                    operation: "drop".to_string(),
-                    branch: "feature".to_string(),
-                }),
+                elsewhere: true,
                 ..Default::default()
             };
             let app = recover(&mut repo);
 
             let message = app.status.message.as_deref().unwrap_or_default();
-            assert!(message.contains("waiting on feature"), "{message}");
+            assert!(message.contains("waiting on "), "{message}");
             assert!(matches!(app.mode, AppMode::CommitList));
             assert_eq!(repo.restore_lifted_calls.get(), 0);
             assert_eq!(repo.clear_journal_calls.get(), 0);

@@ -19,13 +19,21 @@
 mod common;
 
 use common::prelude::*;
-use git_tailor::repo::{InterruptedElsewhere, WorktreeSource};
+use git_tailor::repo::{EditInProgress, InProgress, Interrupted, Standing, WorktreeSource};
 
-fn on_feature(operation: &str) -> Option<InterruptedElsewhere> {
-    Some(InterruptedElsewhere {
-        operation: operation.to_string(),
-        branch: "feature".to_string(),
+/// The operation and its branch, if it is waiting on another one.
+fn elsewhere(test: &common::TestRepo) -> Option<(String, String)> {
+    let interrupted = test.git_repo().interrupted().unwrap()?;
+    (interrupted.standing == Standing::Elsewhere).then(|| {
+        (
+            interrupted.record.operation(),
+            interrupted.branch().to_string(),
+        )
     })
+}
+
+fn on_feature(operation: &str) -> Option<(String, String)> {
+    Some((operation.to_string(), "feature".to_string()))
 }
 
 /// `feature`, checked out, with two commits to `a.txt` past `main`.
@@ -38,10 +46,6 @@ fn feature_past_main() -> (common::TestRepo, [Oid; 2]) {
     test.repo.set_head("refs/heads/feature").unwrap();
     let commits = ["one\n", "two\n"].map(|v| Oid::from(test.commit_file("a.txt", v, v)));
     (test, commits)
-}
-
-fn elsewhere(test: &common::TestRepo) -> Option<InterruptedElsewhere> {
-    test.git_repo().interrupted_elsewhere().unwrap()
 }
 
 #[test]
@@ -123,7 +127,11 @@ fn no_operation_starts_while_another_branch_waits() {
 /// the commits the operation had yet to put back.
 #[test]
 fn the_way_out_is_to_recover_not_to_discard() {
-    let message = on_feature("drop").unwrap().to_string();
+    let message = Interrupted {
+        record: InProgress::Edit(EditInProgress::default()),
+        standing: Standing::Elsewhere,
+    }
+    .to_string();
     assert!(message.contains("switch there and run gt"), "{message}");
     assert!(!message.contains("--clean-journal"), "{message}");
 }

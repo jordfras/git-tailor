@@ -17,14 +17,15 @@
 
 use super::*;
 use crate::dispatch::staging::handle_stage_all;
-use git_tailor::repo::{EditInProgress, InProgress, InterruptedElsewhere};
+use git_tailor::repo::{ConflictState, EditInProgress, InProgress};
 
 fn assert_refused(run: impl FnOnce(&mut MockRepo, &mut AppState)) {
     let mut repo = MockRepo {
-        elsewhere: Some(InterruptedElsewhere {
-            operation: "drop".to_string(),
-            branch: "feature".to_string(),
-        }),
+        journal: Some(InProgress::Conflict(Box::new(ConflictState {
+            branch_refname: "refs/heads/feature".to_string(),
+            ..make_conflict_state()
+        }))),
+        elsewhere: true,
         ..MockRepo::default()
     };
     let mut app = app_on_branch();
