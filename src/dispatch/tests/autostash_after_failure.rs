@@ -176,3 +176,22 @@ fn shell_launch_failure_reports_when_the_autostash_restore_itself_fails() {
         "the user must be told where their work is: {message}"
     );
 }
+
+/// The shell is reopened when the user left it with uncommitted changes, so
+/// there may be some by the time launching it fails.
+#[test]
+fn shell_launch_failure_says_where_uncommitted_changes_went() {
+    use super::edit::handle_shell_launch_failure;
+
+    let mut repo = MockRepo {
+        abort_edit_stash: Some(oid_repeating('5')),
+        ..MockRepo::default()
+    };
+    let mut app = AppState::default();
+
+    handle_shell_launch_failure(&mut repo, &mut app, anyhow::anyhow!("no such shell"));
+
+    let message = assert_error_get_message(&app);
+    assert!(message.contains("no such shell"), "{message}");
+    assert!(message.contains("in stash 5555555"), "{message}");
+}

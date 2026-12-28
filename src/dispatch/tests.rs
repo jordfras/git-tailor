@@ -35,6 +35,7 @@ mod autofixup;
 mod autostash_after_failure;
 mod conflict;
 mod refused_when_the_list_is_stale;
+mod refused_while_interrupted;
 mod refused_without_an_identity;
 mod rewrite;
 mod split;

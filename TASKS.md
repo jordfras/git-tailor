@@ -186,7 +186,7 @@ Guidelines:
   with the conflict markers in it, which git does only for versions of meld
   without `--output`. Git's `--auto-merge` is opt-in
   (`mergetool.meld.useAutoMerge`); leave it out by default.
-- [ ] T290 P2 bug - `gt` refuses to start on a branch without commits of its own
+- [X] T290 P2 bug - `gt` refuses to start on a branch without commits of its own
   ("No commits to display"), before it looks at anything else. In 4.0.0 too.
   * An interrupted operation is not offered for recovery. Drop the first commit
     of a branch into a conflict and kill `gt`: the branch is parked on the
@@ -203,3 +203,18 @@ Guidelines:
   Every view and key must cope with a list without commits, or without any rows:
   navigation, the matrix, drop, squash, move, split and autofixup. First failing
   test: the recovery case.
+- [X] T291 P2 bug - Undo and redo check the commit HEAD is on, but not the branch.
+  Rewrite a branch, fast-forward `main` to it, switch to `main` and press `u`:
+  `main` moves back to the history from before the rewrite. In 4.0.0 too. Record
+  the branch the undo history belongs to, and discard the history on any other.
+- [ ] T292 P3 feat - Keep a separate undo history per branch. There is one per
+  working tree, and starting `gt` on another branch drops it, even just to look
+  around. After switching back there is nothing to undo.
+  * Store the undo and redo stacks per branch in the journal, instead of one pair
+    with `undo_branch`. An older `gt` would drop the ones it does not know, so
+    this probably needs a new journal version.
+  * The pinned `undo/*` refs keep old commits from being garbage collected. Drop
+    the history of a deleted branch, and consider a cap on the total.
+  * Move the history along when a branch is renamed (`was_renamed`).
+  * A history whose branch moved outside `gt` is dropped when `gt` starts on that
+    branch, as now.

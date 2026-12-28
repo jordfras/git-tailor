@@ -18,16 +18,20 @@
 use anyhow::Result;
 use crossterm::event::Event;
 use git_tailor::app::{self, AppMode, AppState, KeyCommand};
-use git_tailor::repo::{Git2Repo, RepoWrite};
+use git_tailor::repo::Git2Repo;
 use git_tailor::views::{self, palette::Colors};
 
 use crate::cli::Cli;
 use crate::dispatch::{
     LoopAction, PendingAutofixupSelection, dispatch_action, load_undecided_files,
+    settle_before_force_quit,
 };
 #[cfg(unix)]
 use crate::external_tool::with_tui_suspended;
-use crate::loader::{OidBounds, load_with_progress, reload, resolve_oid_bounds};
+use crate::loader::{
+    OidBounds, has_nothing_to_show, load_with_progress, print_no_commits_beyond, reload,
+    resolve_oid_bounds,
+};
 use crate::recovery::{check_journal_recovery, journal_refusal};
 use crate::terminal_guard::{TerminalGuard, setup_terminal};
 use crate::update_check::UpdatePoller;
@@ -57,45 +61,54 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     // Bounds first, which is fast, so the TUI starts immediately.
-    let Some(bounds) = resolve_oid_bounds(&git_repo, cli)? else {
-        return Ok(());
-    };
-
-    let colors = cli.resolve_palette()?;
-    let mut tui = Tui::start(git_repo, initial_state(cli, colors, &bounds))?;
-    if !tui.load(&bounds, cli.full)? {
-        return tui.shutdown();
-    }
-    // Working-tree rows alone are nothing to rewrite.
-    if tui.app.list.commits().all(|c| c.oid.as_oid().is_none()) {
-        tui.shutdown()?;
+    let bounds = resolve_oid_bounds(&git_repo, cli)?;
+    if let Some(base) = &bounds.no_commits_beyond
+        && has_nothing_to_show(&mut git_repo, &bounds)?
+    {
         if let Some(note) = bounds.fallback_note {
             eprintln!("{note}");
         }
-        eprintln!("No commits to display.");
+        print_no_commits_beyond(base);
         return Ok(());
     }
 
-    // Before recovery, whose message matters more and replaces it.
-    if let Some(note) = bounds.fallback_note {
-        tui.app.status.set_notice(note);
+    let colors = cli.resolve_palette()?;
+    let mut app = initial_state(cli, colors);
+    check_journal_recovery(&mut git_repo, &mut app);
+    // Recovery may have moved the branch.
+    let bounds = resolve_oid_bounds(&git_repo, cli)?;
+    let mut tui = Tui::start(git_repo, app)?;
+    if !tui.load(&bounds, cli.full)? {
+        return tui.shutdown();
     }
-    check_journal_recovery(&mut tui.git_repo, &mut tui.app);
+    // What recovery had to say matters more.
+    if tui.app.status.message.is_none()
+        && let Some(notice) = base_notice(bounds)
+    {
+        tui.app.status.set_notice(notice);
+    }
 
     tui.event_loop()?;
     tui.shutdown()
 }
 
+/// What the user should know about the base the list was loaded from.
+fn base_notice(bounds: OidBounds) -> Option<String> {
+    bounds.fallback_note.or_else(|| {
+        bounds
+            .no_commits_beyond
+            .map(|base| format!("The branch has no commits beyond {base}"))
+    })
+}
+
 /// The app state before anything is loaded, set up as the flags ask.
-fn initial_state(cli: &Cli, colors: Colors, bounds: &OidBounds) -> AppState {
+fn initial_state(cli: &Cli, colors: Colors) -> AppState {
     let mut app = AppState::new();
     app.list.reverse = cli.reverse;
     app.list.scroll_margin = cli.scroll_margin;
     app.theme = cli.matrix_theme.unwrap_or_default();
     app.set_search_case(cli.search_case);
     app.colors = colors;
-    app.reference_oid = bounds.reference_oid.clone();
-    app.include_reference_oid = bounds.include_reference_oid;
     app.full_fragmap = cli.full;
     app
 }
@@ -140,10 +153,13 @@ impl Tui {
         })
     }
 
-    /// Load the commits in `bounds` behind a progress screen. False when the
-    /// user canceled it.
+    /// Load the commits in `bounds` behind a progress screen, under the dialog
+    /// recovery may have opened. False when the user canceled it.
     fn load(&mut self, bounds: &OidBounds, full: bool) -> Result<bool> {
-        load_with_progress(
+        self.app.reference_oid = bounds.reference_oid.clone();
+        self.app.include_reference_oid = bounds.include_reference_oid;
+        let opened = self.app.mode.clone();
+        let loaded = load_with_progress(
             &self.git_repo,
             &mut self.terminal_guard,
             &mut self.app,
@@ -151,7 +167,11 @@ impl Tui {
             &bounds.reference_oid,
             bounds.include_reference_oid,
             full,
-        )
+        )?;
+        if loaded {
+            self.app.mode = opened;
+        }
+        Ok(loaded)
     }
 
     fn event_loop(&mut self) -> Result<()> {
@@ -204,7 +224,7 @@ impl Tui {
         }
         match action {
             KeyCommand::ForceQuit => {
-                self.force_quit();
+                settle_before_force_quit(&mut self.git_repo, &self.app);
                 return Ok(Flow::Quit);
             }
             #[cfg(unix)]
@@ -244,15 +264,6 @@ impl Tui {
             KeyCommand::ForceQuit | KeyCommand::Suspend
         );
         (!passes_through).then_some(handler)
-    }
-
-    /// Ctrl-C: abort any rebase in progress, and put auto-stashed changes back
-    /// so the user's work is not stranded.
-    fn force_quit(&mut self) {
-        if let AppMode::RebaseConflict(ref state) = self.app.mode {
-            let _ = self.git_repo.rebase_abort(state);
-        }
-        let _ = self.git_repo.autostash_restore();
     }
 
     /// Ctrl-Z: suspend the process, and take the terminal back when resumed.

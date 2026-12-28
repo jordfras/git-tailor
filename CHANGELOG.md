@@ -16,6 +16,30 @@ The format is based on
 
 ### Fixed
 
+- `gt` starts on a branch without commits of its own when there is something to
+  show: staged or unstaged changes, an operation to undo or redo, or one that was
+  interrupted. Killing `gt` in a conflict over the first commit of a branch left
+  the branch without its commits and no way to recover them from `gt`
+- Undo and redo only act on the branch the operations were made on. After
+  fast-forwarding `main` to a branch rewritten in `gt`, undo on `main` moved it
+  back to the history from before the rewrite
+- An operation interrupted on one branch is no longer recovered from another.
+  Starting `gt` there switched back to the branch of an interrupted edit and
+  overwrote uncommitted changes. `gt` now says which branch is waiting, and
+  starts no other operation until it is recovered
+- Recovering an interrupted edit stashes uncommitted changes instead of
+  discarding them, or, with `--no-stash`, refuses while there are any. No other
+  operation starts until the edit is recovered, as it would replace the record of
+  the commits to restore
+- An interrupted operation is kept when its branch is renamed, and can be recovered
+  once the branch has its name back
+- Ctrl-C while an interrupted operation is still to be recovered no longer applies
+  the changes stashed for it to whichever branch is checked out
+- `gt --clean-journal` says so when the interrupted operation it discards has left
+  commits off the branch, and prints the command that brings them back, or that
+  shows them when the branch has moved since
+- The commit list is up to date when `gt` has recovered an interrupted operation
+  at startup, instead of showing the commits from before until reloaded
 - `gt completions` refuses a flag or base branch given before it, such as
   `gt --clean-journal completions`, instead of running alone and silently
   ignoring it

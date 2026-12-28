@@ -538,6 +538,96 @@ fn aborting_an_edit_removes_files_its_own_commits_added() {
     );
 }
 
+/// An edit of `f.edited` with a staged and an unstaged change left behind.
+fn edit_left_dirty(f: &Fixture) {
+    f.test
+        .git_repo()
+        .begin_edit(&Oid::from(f.edited), &Oid::from(f.head))
+        .unwrap();
+    f.test.write_file("a.txt", "staged work\n");
+    f.test.stage_file("a.txt");
+    f.test.write_file("b.txt", "unstaged work\n");
+}
+
+/// What crash recovery runs, without asking.
+#[test]
+fn aborting_an_edit_stashes_uncommitted_changes() {
+    let f = fixture();
+    edit_left_dirty(&f);
+
+    f.test.git_repo().abort_edit().unwrap();
+
+    assert_eq!(f.test.git_repo().head_oid().unwrap(), Oid::from(f.head));
+    let stash = f.test.repo.refname_to_id("refs/stash").unwrap();
+    assert_eq!(
+        file_at(&f.test, stash, "a.txt").as_deref(),
+        Some("staged work\n")
+    );
+    assert_eq!(
+        file_at(&f.test, stash, "b.txt").as_deref(),
+        Some("unstaged work\n")
+    );
+}
+
+#[test]
+fn aborting_an_edit_with_uncommitted_changes_is_refused_without_stashing() {
+    let f = fixture();
+    edit_left_dirty(&f);
+    let mut git_repo = f.test.git_repo();
+    git_repo.set_autostash(false);
+
+    let result = git_repo.abort_edit();
+
+    assert!(result.is_err());
+    let workdir = f.test.repo.workdir().unwrap();
+    for (path, work) in [("a.txt", "staged work\n"), ("b.txt", "unstaged work\n")] {
+        assert_eq!(std::fs::read_to_string(workdir.join(path)).unwrap(), work);
+    }
+    assert_eq!(git_repo.head_oid().unwrap(), Oid::from(f.edited));
+}
+
+/// The journal holds one operation, and only the edit's record names the
+/// commits above the edited one.
+#[test]
+fn no_operation_replaces_an_edit_that_could_not_be_aborted() {
+    let f = fixture();
+    edit_left_dirty(&f);
+    let mut git_repo = f.test.git_repo();
+    git_repo.set_autostash(false);
+    assert!(git_repo.abort_edit().is_err());
+    f.test.stage_file("b.txt");
+    let tip = Oid::from(f.test.commit("the changes in the way"));
+
+    let result = git_repo.drop_commit(&tip, &tip);
+
+    assert!(result.is_err());
+    assert_eq!(git_repo.head_oid().unwrap(), tip);
+    git_repo.abort_edit().unwrap();
+    assert_eq!(git_repo.head_oid().unwrap(), Oid::from(f.head));
+}
+
+/// They cannot be stashed, and git's own words for it name neither the files nor
+/// the way out.
+#[test]
+fn aborting_an_edit_with_unresolved_conflicts_says_what_to_do() {
+    let f = fixture();
+    let mut git_repo = f.test.git_repo();
+    git_repo
+        .begin_edit(&Oid::from(f.edited), &Oid::from(f.head))
+        .unwrap();
+    let ours = f.test.commit_file("c.txt", "ours\n", "ours");
+    let theirs = f.test.repo.find_commit(f.head).unwrap();
+    f.test.repo.cherrypick(&theirs, None).unwrap();
+
+    for autostash in [true, false] {
+        git_repo.set_autostash(autostash);
+        let error = format!("{:#}", git_repo.abort_edit().unwrap_err());
+        assert!(error.contains("c.txt"), "{error}");
+        assert!(error.contains("resolved, or abort"), "{error}");
+    }
+    assert_eq!(git_repo.head_oid().unwrap(), Oid::from(ours));
+}
+
 /// Aborting restores the original tip, which brings back every file the edited
 /// commit did not have — the same collision `begin_edit` already refuses, on the
 /// way back out.

@@ -17,7 +17,7 @@
 //! `--drop-rescued`.
 
 use anyhow::Result;
-use git_tailor::repo::RepoWrite;
+use git_tailor::repo::{DiscardedOperation, RepoWrite, RestoreAdvice};
 
 use crate::cli::Cli;
 use crate::{open_repo, session_lock};
@@ -40,6 +40,9 @@ pub fn clean_journal(cli: &Cli) -> Result<()> {
         "Cleaned git-tailor state: removed {} ref(s){journal_note}.",
         summary.refs_removed
     );
+    if let Some(discarded) = &summary.discarded_operation {
+        println!("{}", way_back(discarded));
+    }
     // Ahead of the count below, which the kept trees are part of: this is what
     // says where they came from. Only when there are some: a journal whose
     // record could not be used but pinned nothing has cost the user nothing,
@@ -60,6 +63,34 @@ pub fn clean_journal(cli: &Cli) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// How to undo what a discarded operation had done to its branch.
+fn way_back(discarded: &DiscardedOperation) -> String {
+    let DiscardedOperation {
+        operation,
+        branch,
+        original_tip,
+        restore_advice,
+    } = discarded;
+    match restore_advice {
+        RestoreAdvice::ResetBranch => format!(
+            "Discarded an interrupted {operation}, which left {branch} part-way rewritten: \
+             commits may be missing from it. To go back to where it was, check out \
+             {branch} and run this, which also discards uncommitted changes:\n    \
+             git reset --hard {original_tip}"
+        ),
+        RestoreAdvice::CompareFirst => format!(
+            "Discarded an interrupted {operation}. Commits may be missing from {branch}, \
+             which may also have new ones since. Compare it with where it was before:\n    \
+             git log {original_tip}"
+        ),
+        RestoreAdvice::RecreateBranch => format!(
+            "Discarded an interrupted {operation} on {branch}, which has been deleted or \
+             renamed. To have {branch} back as it was before:\n    \
+             git branch {branch} {original_tip}"
+        ),
+    }
 }
 
 /// Show every rescued working tree (`--list-rescued`) and return.

@@ -192,6 +192,13 @@ fn rescue_ref_names(repo: &Git2Repo) -> Result<Vec<String>> {
     refs_matching(repo, &[&format!("{REF_NAMESPACE}{RESCUE_REF_LEAF}")])
 }
 
+/// The commit the in-progress pin names, which outlives a journal that can no
+/// longer be read.
+pub(super) fn pinned_original_tip(repo: &Git2Repo) -> Option<Oid> {
+    let tip = repo.inner.refname_to_id(&orig_ref(repo)).ok()?;
+    Some(Oid::from(tip))
+}
+
 /// Full name of the in-progress `orig` pin for this working tree.
 fn orig_ref(repo: &Git2Repo) -> String {
     format!("{}{ORIG_REF_LEAF}", worktree_prefix(repo))
@@ -380,6 +387,10 @@ struct JournalDoc {
     undo: Vec<UndoRecord>,
     /// Undone operations available to redo, oldest first (top = last).
     redo: Vec<UndoRecord>,
+    /// Full name of the branch `undo` and `redo` belong to, `HEAD` when it was
+    /// detached. Another branch may be on the very commit they expect. `None` in
+    /// a journal from before this was recorded, which skips the check.
+    undo_branch: Option<String>,
     /// Auto-stash created for the in-flight operation, to be reapplied when it
     /// completes or aborts (survives a crash so recovery can restore the user's
     /// working-tree changes).
@@ -467,6 +478,10 @@ fn save(repo: &mut Git2Repo, doc: &mut JournalDoc) -> Result<()> {
     }
     drop_unwanted_pins(repo, doc);
     Ok(())
+}
+
+pub(super) fn has_entries(repo: &Git2Repo) -> Result<bool> {
+    Ok(!is_empty(&load_doc(repo)?))
 }
 
 /// Whether the document holds nothing worth persisting.
@@ -583,11 +598,48 @@ pub(super) fn prune_stale(repo: &mut Git2Repo) -> Result<()> {
     }
 }
 
+/// Whether the undo/redo stacks belong to another branch than HEAD is on.
+fn on_another_branch(repo: &Git2Repo, doc: &JournalDoc) -> bool {
+    let Some(recorded) = &doc.undo_branch else {
+        return false;
+    };
+    let current = repo.current_branch_refname().unwrap_or_default();
+    *recorded != current && !was_renamed_during(repo, doc, recorded, &current)
+}
+
+/// Whether the branch `current` was called `old` when `doc`'s history was made,
+/// by its reflog. That `old` is gone does not say so: a merged branch is often
+/// deleted. Nor does a rename at some other commit, from before the name went to
+/// the branch the history belongs to.
+fn was_renamed_during(repo: &Git2Repo, doc: &JournalDoc, old: &str, current: &str) -> bool {
+    let renamed = format!("branch: renamed {old} to ");
+    let tips: BTreeSet<git2::Oid> = doc
+        .undo
+        .iter()
+        .chain(&doc.redo)
+        .flat_map(|record| [record.applied_head(), record.unapplied_head()])
+        .map(git2::Oid::from)
+        .collect();
+    repo.inner.reflog(current).is_ok_and(|log| {
+        log.iter().any(|entry| {
+            // Git writes `Branch:` where libgit2 writes `branch:`.
+            let is_rename = entry
+                .message_bytes()
+                .and_then(|message| message.get(..renamed.len()))
+                .is_some_and(|start| start.eq_ignore_ascii_case(renamed.as_bytes()));
+            is_rename && tips.contains(&entry.id_new())
+        })
+    })
+}
+
 /// Whether the undo/redo stacks no longer match HEAD (history was changed
-/// outside git-tailor). An empty history is never stale.
+/// outside git-tailor, or another branch checked out). An empty history is never stale.
 fn stacks_stale(repo: &Git2Repo, doc: &JournalDoc) -> Result<bool> {
     if doc.undo.is_empty() && doc.redo.is_empty() {
         return Ok(false);
+    }
+    if on_another_branch(repo, doc) {
+        return Ok(true);
     }
     let current = doc
         .undo
@@ -687,6 +739,19 @@ pub(super) fn in_progress(repo: &Git2Repo) -> Result<Option<InProgress>> {
     Ok(load_doc(repo)?.in_progress)
 }
 
+/// The operation a run would leave interrupted if it died now.
+pub(super) fn interrupted_record(repo: &Git2Repo) -> Result<Option<InProgress>> {
+    Ok(interrupted_record_in(load_doc(repo)?))
+}
+
+/// A snapshot with no paused operation is a squash that has lifted the
+/// working-tree row into its temporary commit but not reached a conflict or
+/// completion, which is a phase of its own to recover.
+fn interrupted_record_in(doc: JournalDoc) -> Option<InProgress> {
+    doc.in_progress
+        .or(doc.worktree_source.map(InProgress::WorktreeSquash))
+}
+
 /// Clear the in-progress record after a clean completion or abort, keeping any
 /// undo/redo stack intact, and drop the in-progress pin ref.
 pub(super) fn clear_in_progress(repo: &mut Git2Repo) -> Result<()> {
@@ -752,6 +817,8 @@ pub(super) fn clean(repo: &mut Git2Repo) -> Result<JournalCleanSummary> {
         rescue_refs_kept,
         // The caller knows whether the journal could be read; this does not.
         trees_rescued: None,
+        // Read from what is gone by now, so also the caller's to fill in.
+        discarded_operation: None,
     })
 }
 
@@ -956,9 +1023,15 @@ pub(super) fn record_mixed_undo(
 }
 
 /// Append a record to the undo stack, clearing the redo stack (a new action
-/// invalidates redo) and capping the depth.
+/// invalidates redo) and whatever belongs to another branch, and capping the
+/// depth.
 fn push_undo(repo: &mut Git2Repo, record: UndoRecord) -> Result<()> {
     let mut doc = load_doc(repo)?;
+    // Naming the branch vouches for every entry, so one of unknown origin goes.
+    if doc.undo_branch.is_none() || on_another_branch(repo, &doc) {
+        doc.undo.clear();
+    }
+    doc.undo_branch = repo.current_branch_refname().ok();
     doc.undo.push(record);
     doc.redo.clear();
     while doc.undo.len() > MAX_UNDO_DEPTH {
@@ -994,6 +1067,10 @@ pub(super) fn apply_undo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
     let Some(record) = doc.undo.last().cloned() else {
         return Ok(UndoOutcome::Empty);
     };
+    if on_another_branch(repo, &doc) {
+        clear_stacks(repo, &mut doc)?;
+        return Ok(UndoOutcome::Stale);
+    }
 
     match &record {
         UndoRecord::RefMove {
@@ -1063,6 +1140,10 @@ pub(super) fn apply_redo(repo: &mut Git2Repo) -> Result<UndoOutcome> {
     let Some(record) = doc.redo.last().cloned() else {
         return Ok(UndoOutcome::Empty);
     };
+    if on_another_branch(repo, &doc) {
+        clear_stacks(repo, &mut doc)?;
+        return Ok(UndoOutcome::Stale);
+    }
 
     match &record {
         UndoRecord::RefMove {
@@ -1338,17 +1419,9 @@ fn invalid_json(path: &std::path::Path, e: &serde_json::Error) -> JournalStatus 
 }
 
 fn classify(doc: JournalDoc) -> JournalStatus {
-    match doc.in_progress {
+    match interrupted_record_in(doc) {
         Some(record) => JournalStatus::Recovered(Box::new(record)),
-        // A snapshot with no paused operation means the squash died between
-        // lifting the working-tree row into its temporary commit and reaching a
-        // conflict or completion. Surface it as its own recoverable phase.
-        None => match doc.worktree_source {
-            Some(snapshot) => {
-                JournalStatus::Recovered(Box::new(InProgress::WorktreeSquash(snapshot)))
-            }
-            None => JournalStatus::None,
-        },
+        None => JournalStatus::None,
     }
 }
 
@@ -1436,6 +1509,7 @@ fn migrate_v1(old: JournalDocV1) -> JournalDoc {
         in_progress: None,
         undo: old.undo,
         redo: old.redo,
+        undo_branch: None,
         autostash: old.autostash,
         parked: None,
         worktree_source: None,

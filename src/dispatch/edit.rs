@@ -89,13 +89,19 @@ pub(crate) fn handle_shell_launch_failure(
     shell_error: anyhow::Error,
 ) -> LoopAction {
     match git_repo.abort_edit() {
-        Ok(()) => crate::dispatch::settle_autostash_after_failure(
-            git_repo,
-            app,
-            "Edit",
-            format!("Edit failed: {shell_error:#}"),
-            LoopAction::Reload,
-        ),
+        Ok(stash) => {
+            // It may have been the shell reopened over uncommitted changes.
+            let changes = stash.map_or(String::new(), |stash| {
+                format!("; its uncommitted changes are in stash {}", stash.short())
+            });
+            crate::dispatch::settle_autostash_after_failure(
+                git_repo,
+                app,
+                "Edit",
+                format!("Edit failed: {shell_error:#}{changes}"),
+                LoopAction::Reload,
+            )
+        }
         // The restore can legitimately refuse — an untracked file standing
         // where the original tip has a tracked one. Reporting only the shell
         // failure would leave the user parked on the edited commit with

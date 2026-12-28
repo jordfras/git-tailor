@@ -16,7 +16,7 @@
 // progress display, and matrix confirmation.
 
 use anyhow::{Context, Result};
-use git_tailor::repo::RepoRead;
+use git_tailor::repo::{GitRepo, RepoRead};
 use git_tailor::{
     CommitDiff, CommitInfo, Oid, VirtualOid,
     app::{AppMode, AppState, LoadingEscape, is_force_quit},
@@ -61,14 +61,15 @@ pub fn load_initial_commits(
         .filter(|c| c.oid != VirtualOid::Real(reference_oid.clone()))
         .collect();
     if commits.is_empty() {
-        eprintln!(
-            "No commits to display: HEAD is at the merge-base with '{}'",
-            base
-        );
-        eprintln!("The current branch has no commits beyond the common ancestor.");
+        print_no_commits_beyond(&base);
         return Ok(None);
     }
     Ok(Some((commits, reference_oid, false)))
+}
+
+pub fn print_no_commits_beyond(base: &str) {
+    eprintln!("No commits to display: HEAD is at the merge-base with '{base}'");
+    eprintln!("The current branch has no commits beyond the common ancestor.");
 }
 
 /// The range the TUI loads, from [`resolve_oid_bounds`].
@@ -78,21 +79,23 @@ pub struct OidBounds {
     pub include_reference_oid: bool,
     /// What to tell the user when the base is a fallback: which one, and why.
     pub fallback_note: Option<String>,
+    /// The base, when the branch has no commits of its own.
+    pub no_commits_beyond: Option<String>,
 }
 
-/// Resolve the OID bounds for the TUI loading path (fast: no commit listing),
-/// or `Ok(None)` when there are definitely no commits to display.
-pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<Option<OidBounds>> {
+/// Resolve the OID bounds for the TUI loading path (fast: no commit listing).
+pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<OidBounds> {
     let head_oid = git_repo.head_oid()?;
 
     if cli.all {
         let root_oid = git_repo.root_commit_oid()?;
-        return Ok(Some(OidBounds {
+        return Ok(OidBounds {
             head_oid,
             reference_oid: root_oid,
             include_reference_oid: true,
             fallback_note: None,
-        }));
+            no_commits_beyond: None,
+        });
     }
     let Base {
         name: base,
@@ -101,25 +104,26 @@ pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<Option<
     } = resolve_base_branch(git_repo, cli)?;
     let reference_oid = git_repo.find_reference_point(&reference)?;
 
-    // Fast empty-branch check: if HEAD equals the merge-base, no branch commits exist.
-    if head_oid == reference_oid {
-        if let Some(note) = fallback_note {
-            eprintln!("{note}");
-        }
-        eprintln!(
-            "No commits to display: HEAD is at the merge-base with '{}'",
-            base
-        );
-        eprintln!("The current branch has no commits beyond the common ancestor.");
-        return Ok(None);
-    }
-
-    Ok(Some(OidBounds {
+    Ok(OidBounds {
+        no_commits_beyond: (head_oid == reference_oid).then_some(base),
         head_oid,
         reference_oid,
         include_reference_oid: false,
         fallback_note,
-    }))
+    })
+}
+
+/// Whether the TUI would have nothing to offer: no commits, no uncommitted
+/// changes, and no operation to recover, undo or redo.
+pub fn has_nothing_to_show(git_repo: &mut impl GitRepo, bounds: &OidBounds) -> Result<bool> {
+    if bounds.no_commits_beyond.is_none() {
+        return Ok(false);
+    }
+    // Undo history the branch has moved on from is no reason to start.
+    let _ = git_repo.prune_stale_journal();
+    Ok(!git_repo.has_journal_entries()?
+        && git_repo.staged_diff_for_fragmap()?.is_none()
+        && git_repo.unstaged_diff_for_fragmap()?.is_none())
 }
 
 /// The base to list commits from.
@@ -518,6 +522,7 @@ mod tests {
     use super::*;
     use crate::mock_repo::MockRepo;
     use git_tailor::app::CommitListState;
+    use git_tailor::repo::{Git2Repo, RebaseOutcome, RepoWrite};
 
     fn resolve(repo: &MockRepo, args: &[&str]) -> Result<Base> {
         use clap::Parser;
@@ -631,17 +636,108 @@ mod tests {
         (dir, branch_tip)
     }
 
+    /// A repository on `feature`, where `f` was given each of `versions` in a
+    /// commit of its own on top of `main`.
+    fn branch_from_main(versions: &[&str]) -> (tempfile::TempDir, Git2Repo, Vec<Oid>) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "T").unwrap();
+        config.set_str("user.email", "t@example.com").unwrap();
+        let commit = |content: &str| {
+            std::fs::write(dir.path().join("f"), content).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new("f")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repo.head().ok().map(|head| head.peel_to_commit().unwrap());
+            let sig = repo.signature().unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                content,
+                &tree,
+                &parent.iter().collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        repo.set_head("refs/heads/main").unwrap();
+        let base = repo.find_commit(commit("base\n")).unwrap();
+        repo.branch("feature", &base, false).unwrap();
+        repo.set_head("refs/heads/feature").unwrap();
+        let oids = versions.iter().map(|v| Oid::from(commit(v))).collect();
+        let git_repo = Git2Repo::open(dir.path().to_path_buf()).unwrap();
+        (dir, git_repo, oids)
+    }
+
+    fn nothing_to_show(git_repo: &mut Git2Repo) -> bool {
+        use clap::Parser;
+        let bounds = resolve_oid_bounds(git_repo, &Cli::parse_from(["gt", "main"])).unwrap();
+        has_nothing_to_show(git_repo, &bounds).unwrap()
+    }
+
+    #[test]
+    fn a_clean_branch_without_commits_has_nothing_to_show() {
+        let (_dir, mut git_repo, _) = branch_from_main(&[]);
+        assert!(nothing_to_show(&mut git_repo));
+    }
+
+    #[test]
+    fn a_branch_with_commits_has_something_to_show() {
+        let (_dir, mut git_repo, _) = branch_from_main(&["one\n"]);
+        assert!(!nothing_to_show(&mut git_repo));
+    }
+
+    /// Dropping the first commit parks the branch on the merge-base while the
+    /// conflict waits, with the rest of its commits only in the journal.
+    #[test]
+    fn an_interrupted_operation_is_something_to_show() {
+        let (_dir, mut git_repo, oids) = branch_from_main(&["one\n", "two\n"]);
+        let outcome = git_repo.drop_commit(&oids[0], &oids[1]).unwrap();
+        assert!(matches!(outcome, RebaseOutcome::Conflict(_)));
+        assert!(!nothing_to_show(&mut git_repo));
+    }
+
+    #[test]
+    fn an_operation_to_undo_is_something_to_show() {
+        let (_dir, mut git_repo, oids) = branch_from_main(&["one\n"]);
+        git_repo.drop_commit(&oids[0], &oids[0]).unwrap();
+        assert!(!nothing_to_show(&mut git_repo));
+    }
+
+    #[test]
+    fn uncommitted_changes_are_something_to_show() {
+        for stage in [false, true] {
+            let (dir, mut git_repo, _) = branch_from_main(&[]);
+            std::fs::write(dir.path().join("f"), "changed\n").unwrap();
+            if stage {
+                RepoWrite::stage_file(&mut git_repo, std::path::Path::new("f")).unwrap();
+            }
+            assert!(!nothing_to_show(&mut git_repo), "staged: {stage}");
+        }
+    }
+
+    /// Undo refuses once the branch has moved on, so it is nothing to start for.
+    #[test]
+    fn an_operation_that_can_no_longer_be_undone_is_nothing_to_show() {
+        let (dir, mut git_repo, oids) = branch_from_main(&["one\n", "two\n"]);
+        git_repo.drop_commit(&oids[1], &oids[1]).unwrap();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let main = repo.revparse_single("main").unwrap();
+        repo.reset(&main, git2::ResetType::Hard, None).unwrap();
+        assert!(nothing_to_show(&mut git_repo));
+    }
+
     /// The fallback picks the branch by its full name, so it must look it up by
     /// that name too: by its short one, git finds the tag first.
     #[test]
     fn a_fallback_branch_is_not_mistaken_for_a_tag_of_the_same_name() {
         use clap::Parser;
         let (dir, branch_tip) = branch_and_tag_named_master();
-        let git_repo = git_tailor::repo::Git2Repo::open(dir.path().to_path_buf()).unwrap();
+        let git_repo = Git2Repo::open(dir.path().to_path_buf()).unwrap();
 
-        let bounds = resolve_oid_bounds(&git_repo, &Cli::parse_from(["gt"]))
-            .unwrap()
-            .expect("the feature commits");
+        let bounds = resolve_oid_bounds(&git_repo, &Cli::parse_from(["gt"])).unwrap();
 
         assert_eq!(bounds.reference_oid, Oid::from(branch_tip));
     }

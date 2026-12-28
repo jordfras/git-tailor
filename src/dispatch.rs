@@ -45,11 +45,11 @@ use autofixup::{
     handle_execute_autofixup, handle_prepare_autofixup_confirm,
     handle_prepare_autofixup_edit_message,
 };
-pub(crate) use conflict::load_undecided_files;
 use conflict::{
     handle_autostash_abort, handle_autostash_continue, handle_rebase_abort, handle_rebase_continue,
     handle_run_conflict_tool, handle_run_stash_tool, run_editor_suspended, run_mergetool_suspended,
 };
+pub(crate) use conflict::{load_undecided_files, settle_before_force_quit};
 use edit::handle_execute_edit;
 use rewrite::{
     handle_execute_drop, handle_execute_move, handle_prepare_reword, handle_prepare_squash,
@@ -145,7 +145,10 @@ pub(crate) fn listed_tip(git_repo: &impl GitRepo, app: &mut AppState) -> Option<
 #[macro_export]
 macro_rules! refuse_unrecordable_or_bail {
     ($git_repo:expr, $app:expr) => {
-        if let Err(e) = $git_repo.refuse_if_journal_unusable() {
+        if let Err(e) = $git_repo
+            .refuse_if_journal_unusable()
+            .and_then(|()| $git_repo.refuse_if_operation_interrupted())
+        {
             $app.set_error_message(format!("{e:#}"));
             return Ok(LoopAction::Proceed);
         }
@@ -161,7 +164,10 @@ macro_rules! refuse_uncommittable_or_bail {
         $crate::refuse_uncommittable_or_bail!($git_repo, $app, git_tailor::repo::Authorship::Kept);
     };
     ($git_repo:expr, $app:expr, $authorship:expr) => {
-        if let Err(e) = $git_repo.refuse_if_cannot_commit($authorship) {
+        if let Err(e) = $git_repo
+            .refuse_if_cannot_commit($authorship)
+            .and_then(|()| $git_repo.refuse_if_operation_interrupted())
+        {
             $app.set_error_message(format!("{e:#}"));
             return Ok(LoopAction::Proceed);
         }

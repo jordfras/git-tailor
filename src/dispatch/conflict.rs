@@ -15,11 +15,12 @@
 // Side-effect handlers for resolving rebase and auto-stash conflicts: running
 // the merge tool or editor, and continuing or aborting the paused operation.
 
-use crate::refuse_unrecordable_or_bail;
 use anyhow::Result;
 use bstr::ByteSlice;
 use git_tailor::app::{AppMode, AppState};
-use git_tailor::repo::{AutostashContinue, ConflictState, GitRepo, Resume, StashConflictState};
+use git_tailor::repo::{
+    AutostashContinue, BranchStatus, ConflictState, GitRepo, Resume, StashConflictState,
+};
 use git_tailor::{editor, mergetool};
 
 use crate::dispatch::autofixup::apply_pending_autofixup_selection;
@@ -35,7 +36,11 @@ pub(crate) fn handle_rebase_abort(
     pending: &mut PendingAutofixupSelection,
     state: ConflictState,
 ) -> Result<LoopAction> {
-    refuse_unrecordable_or_bail!(git_repo, app);
+    // Not the macro: on another branch, the abort's own refusal reopens the dialog.
+    if let Err(e) = git_repo.refuse_if_journal_unusable() {
+        app.set_error_message(format!("{e:#}"));
+        return Ok(LoopAction::Proceed);
+    }
     // Aborting unwinds the whole (possibly autofixup) operation back to its
     // original tip, so any pending cursor-restoration index no longer
     // applies — clear it rather than risk it leaking into a later reload.
@@ -63,6 +68,23 @@ pub(crate) fn handle_rebase_abort(
             );
             Ok(LoopAction::Continue)
         }
+    }
+}
+
+/// Ctrl-C: abort any rebase in progress, and put auto-stashed changes back so
+/// the user's work is not stranded.
+pub(crate) fn settle_before_force_quit(git_repo: &mut impl GitRepo, app: &AppState) {
+    if let AppMode::RebaseConflict(ref state) = app.mode {
+        let _ = git_repo.rebase_abort(state);
+    }
+    // One still to be recovered needs its auto-stash then, on its own branch.
+    let to_be_recovered = match git_repo.interrupted_operation() {
+        Ok(Some(operation)) => operation.branch_status != BranchStatus::MovedOn,
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    if !to_be_recovered {
+        let _ = git_repo.autostash_restore();
     }
 }
 

@@ -193,4 +193,10 @@ impl RepoRead for StubRepo {
     fn pending_redo_skips_autostash(&self) -> Result<bool> {
         unimplemented!()
     }
+    fn has_journal_entries(&self) -> Result<bool> {
+        unimplemented!()
+    }
+    fn interrupted_operation(&self) -> Result<Option<git_tailor::repo::InterruptedOperation>> {
+        unimplemented!()
+    }
 }

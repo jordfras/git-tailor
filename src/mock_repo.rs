@@ -22,7 +22,8 @@ use bstr::BStr;
 use git_tailor::Oid;
 use git_tailor::app::SquashMode;
 use git_tailor::repo::{
-    CommitRange, ConflictState, RebaseOutcome, RepoRead, RepoWrite, SquashContext,
+    BranchStatus, CommitRange, ConflictState, InProgress, InterruptedOperation, RebaseOutcome,
+    RepoRead, RepoWrite, SquashContext,
 };
 use git_tailor::{CommitDiff, CommitInfo};
 
@@ -100,6 +101,9 @@ pub(crate) struct MockRepo {
     pub(crate) rescue_ok: bool,
     /// What `read_journal` answers, for the startup-recovery tests.
     pub(crate) journal: Option<git_tailor::repo::InProgress>,
+    /// The status of the branch of the operation in `journal`, or `None` to compare
+    /// it with `head_oid`.
+    pub(crate) branch_status: Option<BranchStatus>,
     /// When set, the journal reads back as unreadable, with this as the reason.
     pub(crate) journal_corrupt: Option<String>,
     /// When set, the journal reads back as written by a newer format version.
@@ -114,6 +118,8 @@ pub(crate) struct MockRepo {
     pub(crate) clear_journal_calls: std::cell::Cell<usize>,
     /// Whether `abort_edit` succeeds.
     pub(crate) abort_edit_ok: bool,
+    /// The stash `abort_edit` reports having made.
+    pub(crate) abort_edit_stash: Option<Oid>,
     /// What `squash_try_combine` answers: no conflict, a conflict, or an error.
     pub(crate) squash_probe: SquashProbe,
     /// The message `squash_try_combine` was last given, so a test can check what
@@ -221,12 +227,14 @@ impl Default for MockRepo {
             recorded_lifted: None,
             rescue_ok: true,
             journal: None,
+            branch_status: None,
             journal_corrupt: None,
             journal_newer_version: None,
             no_identity: false,
             journal_upgrade_interrupted: None,
             clear_journal_calls: std::cell::Cell::new(0),
             abort_edit_ok: true,
+            abort_edit_stash: None,
             squash_probe: SquashProbe::default(),
             squash_probe_message: std::cell::RefCell::new(None),
         }
@@ -365,6 +373,32 @@ impl RepoRead for MockRepo {
     fn pending_redo_skips_autostash(&self) -> anyhow::Result<bool> {
         Ok(self.redo_skips_autostash)
     }
+
+    fn has_journal_entries(&self) -> anyhow::Result<bool> {
+        unimplemented!()
+    }
+
+    fn interrupted_operation(&self) -> anyhow::Result<Option<InterruptedOperation>> {
+        let Some(record) = self.journal.clone() else {
+            return Ok(None);
+        };
+        let left_at = match &record {
+            InProgress::Edit(_) => None,
+            InProgress::Conflict(state) => Some(&state.new_tip_oid),
+            InProgress::WorktreeSquash(fold) => Some(&fold.temp_oid),
+        };
+        let as_left = left_at.is_none_or(|tip| self.head_oid().is_ok_and(|head| head == *tip));
+        let compared = if as_left {
+            BranchStatus::CheckedOut
+        } else {
+            BranchStatus::MovedOn
+        };
+        let branch_status = self.branch_status.unwrap_or(compared);
+        Ok(Some(InterruptedOperation {
+            record,
+            branch_status,
+        }))
+    }
 }
 
 impl RepoWrite for MockRepo {
@@ -395,9 +429,9 @@ impl RepoWrite for MockRepo {
     fn finish_edit(&mut self, _: &Oid) -> anyhow::Result<git_tailor::repo::EditOutcome> {
         unimplemented!()
     }
-    fn abort_edit(&mut self) -> anyhow::Result<()> {
+    fn abort_edit(&mut self) -> anyhow::Result<Option<Oid>> {
         if self.abort_edit_ok {
-            Ok(())
+            Ok(self.abort_edit_stash.clone())
         } else {
             Err(anyhow::anyhow!("abort edit failed"))
         }
@@ -451,6 +485,7 @@ impl RepoWrite for MockRepo {
             journal_removed: false,
             rescue_refs_kept: 0,
             trees_rescued: None,
+            discarded_operation: None,
         })
     }
     fn rescued_trees(&self) -> anyhow::Result<Vec<git_tailor::repo::RescuedTree>> {

@@ -195,7 +195,10 @@ pub(crate) fn execute_split(
     head_oid: &Oid,
     screen: &mut impl ShowProgress,
 ) -> LoopAction {
-    if let Err(e) = git_repo.refuse_if_cannot_commit(git_tailor::repo::Authorship::Kept) {
+    if let Err(e) = git_repo
+        .refuse_if_cannot_commit(git_tailor::repo::Authorship::Kept)
+        .and_then(|()| git_repo.refuse_if_operation_interrupted())
+    {
         app.set_error_message(format!("{e:#}"));
         return LoopAction::Proceed;
     }

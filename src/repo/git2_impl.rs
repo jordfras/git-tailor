@@ -44,6 +44,7 @@ mod drop_op;
 mod edit_op;
 mod guards;
 mod hunks;
+mod interrupted_operation;
 mod journal;
 mod lift_op;
 mod move_op;
@@ -264,7 +265,7 @@ impl RepoWrite for Git2Repo {
         Ok(outcome)
     }
 
-    fn abort_edit(&mut self) -> Result<()> {
+    fn abort_edit(&mut self) -> Result<Option<Oid>> {
         edit_op::abort_edit(self)
     }
 
@@ -365,8 +366,11 @@ impl RepoWrite for Git2Repo {
             Err(_) => Some(journal::rescue_pinned_trees(self).context(still_pinned)?),
         };
 
+        let discarded_operation = interrupted_operation::describe_discarded_operation(self);
+
         Ok(super::JournalCleanSummary {
             trees_rescued,
+            discarded_operation,
             ..journal::clean(self)?
         })
     }

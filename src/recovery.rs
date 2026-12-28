@@ -21,7 +21,10 @@
 //! take that work with it.
 
 use git_tailor::app::{AppMode, AppState};
-use git_tailor::repo::{AutostashRestore, GitRepo, InProgress, JournalStatus, StashConflictState};
+use git_tailor::repo::{
+    AutostashRestore, BranchStatus, ConflictState, GitRepo, InProgress, JournalStatus, LiftedRow,
+    StashConflictState,
+};
 
 /// Why the TUI must not open on this journal, as the message to print, or
 /// `None` when it may. Each refusal would otherwise drop the user into a
@@ -74,6 +77,20 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
     // history changes, so it doesn't clutter the journal or tools like gitk.
     let _ = git_repo.prune_stale_journal();
 
+    // Not even the auto-stash is restored: it belongs to that operation. An
+    // unreadable journal is reported below.
+    let interrupted = git_repo.interrupted_operation().ok().flatten();
+    if let Some(waiting) = &interrupted
+        && matches!(
+            waiting.branch_status,
+            BranchStatus::NotCheckedOut | BranchStatus::Missing
+        )
+    {
+        app.set_error_message(waiting.to_string());
+        return;
+    }
+    let outdated = interrupted.is_none_or(|it| it.branch_status == BranchStatus::MovedOn);
+
     // Set when a recovered Edit's abort fails, so the branch is left wherever
     // the crash left it rather than back at the edit's original tip — the
     // trailing auto-stash restore below has to know not to reapply a stash
@@ -89,76 +106,9 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
 
     match git_repo.read_journal() {
         Ok(JournalStatus::Recovered(record)) => match *record {
-            InProgress::Edit(_) => {
-                // A crashed Edit: the shell session cannot be resumed and the
-                // branch may be anywhere the user left it, so the only safe action
-                // is to restore the branch to its original tip. In-shell commits
-                // remain reachable via the reflog and the pinned `orig` ref;
-                // uncommitted in-shell changes are discarded by the restoring
-                // checkout.
-                match git_repo.abort_edit() {
-                    Ok(()) => app.set_error_message(
-                        "Recovered an interrupted Edit — restored the branch \
-                         (in-shell commits remain in the reflog)",
-                    ),
-                    Err(e) => {
-                        edit_abort_failed = true;
-                        app.set_error_message(format!(
-                            "Failed to recover an interrupted Edit: {e:#}"
-                        ));
-                    }
-                }
-            }
-            InProgress::WorktreeSquash(snapshot) => {
-                // A squash of working-tree changes died between lifting them
-                // into a temporary commit and folding it away. Unwinding is
-                // lossless — the snapshot holds the exact pre-operation state,
-                // so there is nothing to prompt about — but only while the
-                // branch is still on that temporary commit. Anywhere else and
-                // the repository has moved on without us, and the rewind would
-                // take the user's later work with it.
-                let label = snapshot.source.label().to_lowercase();
-                let head_matches = git_repo
-                    .head_oid()
-                    .map(|head| head == snapshot.temp_oid)
-                    .unwrap_or(false);
-                if !head_matches {
-                    // The changes this record describes are not on disk — the
-                    // fold had not put them back yet — so discarding it silently
-                    // would take uncommitted work with it.
-                    discard_stale(git_repo, app, Some(&snapshot));
-                } else {
-                    match git_repo.restore_lifted_row(&snapshot) {
-                        Ok(()) => app.set_error_message(format!(
-                            "Recovered an interrupted squash of {label} — restored the branch"
-                        )),
-                        Err(e) => app.set_error_message(format!(
-                            "Failed to recover an interrupted squash of {label}: {e:#}"
-                        )),
-                    }
-                }
-            }
-            InProgress::Conflict(state) => {
-                // Only offer recovery when the branch is still where the
-                // interrupted operation left it; otherwise the journal is stale
-                // (history changed outside git-tailor) and resuming or aborting
-                // would be unsafe.
-                let head_matches = git_repo
-                    .head_oid()
-                    .map(|head| head == state.new_tip_oid)
-                    .unwrap_or(false);
-                if head_matches {
-                    app.enter_recover_confirm(*state);
-                } else {
-                    // A conflict can have a fold behind it — the snapshot stays
-                    // in the journal through every phase — so ask the journal
-                    // rather than the resume variant: a fold conflicting during
-                    // the squash carries `Resume::Squash`, and one replaying
-                    // descendants `Resume::Chain`.
-                    let fold = git_repo.recorded_lifted_row().ok().flatten();
-                    discard_stale(git_repo, app, fold.as_ref());
-                }
-            }
+            InProgress::Edit(_) => edit_abort_failed = !recover_edit(git_repo, app),
+            InProgress::WorktreeSquash(snapshot) => recover_fold(git_repo, app, snapshot, outdated),
+            InProgress::Conflict(state) => recover_conflict(git_repo, app, *state, outdated),
         },
         // Handled before the TUI starts (see main): those paths bail out early,
         // so reaching here would be a bug. Nothing to do but keep away from the
@@ -208,6 +158,90 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
     }
 }
 
+/// Undo an interrupted edit. False when that failed, which leaves the branch
+/// wherever the crash did.
+fn recover_edit(git_repo: &mut impl GitRepo, app: &mut AppState) -> bool {
+    // A crashed Edit: the shell session cannot be resumed and the
+    // branch may be anywhere the user left it, so the only safe action
+    // is to restore the branch to its original tip. In-shell commits
+    // remain reachable via the reflog and the pinned `orig` ref.
+    let aborted = git_repo.abort_edit();
+    let restored = aborted.is_ok();
+    match aborted {
+        Ok(Some(stash)) => app.set_error_message(format!(
+            "Recovered an interrupted Edit — restored the branch; its \
+             uncommitted changes are in stash {}",
+            stash.short()
+        )),
+        Ok(None) => app.set_error_message(
+            "Recovered an interrupted Edit — restored the branch \
+             (in-shell commits remain in the reflog)",
+        ),
+        Err(e) => {
+            app.set_error_message(format!("Failed to recover an interrupted Edit: {e:#}"));
+        }
+    }
+    restored
+}
+
+/// Unwind an interrupted squash of working-tree changes, or discard its record
+/// when the branch has moved on.
+fn recover_fold(
+    git_repo: &mut impl GitRepo,
+    app: &mut AppState,
+    snapshot: LiftedRow,
+    outdated: bool,
+) {
+    // A squash of working-tree changes died between lifting them
+    // into a temporary commit and folding it away. Unwinding is
+    // lossless — the snapshot holds the exact pre-operation state,
+    // so there is nothing to prompt about — but only while the
+    // branch is still on that temporary commit. Anywhere else and
+    // the repository has moved on without us, and the rewind would
+    // take the user's later work with it.
+    let label = snapshot.source.label().to_lowercase();
+    if outdated {
+        // The changes this record describes are not on disk — the
+        // fold had not put them back yet — so discarding it silently
+        // would take uncommitted work with it.
+        discard_stale(git_repo, app, Some(&snapshot));
+    } else {
+        match git_repo.restore_lifted_row(&snapshot) {
+            Ok(()) => app.set_error_message(format!(
+                "Recovered an interrupted squash of {label} — restored the branch"
+            )),
+            Err(e) => app.set_error_message(format!(
+                "Failed to recover an interrupted squash of {label}: {e:#}"
+            )),
+        }
+    }
+}
+
+/// Offer to resume or abort a paused conflict, or discard its record when the
+/// branch has moved on.
+fn recover_conflict(
+    git_repo: &mut impl GitRepo,
+    app: &mut AppState,
+    state: ConflictState,
+    outdated: bool,
+) {
+    // Only offer recovery when the branch is still where the
+    // interrupted operation left it; otherwise the journal is stale
+    // (history changed outside git-tailor) and resuming or aborting
+    // would be unsafe.
+    if !outdated {
+        app.enter_recover_confirm(state);
+    } else {
+        // A conflict can have a fold behind it — the snapshot stays
+        // in the journal through every phase — so ask the journal
+        // rather than the resume variant: a fold conflicting during
+        // the squash carries `Resume::Squash`, and one replaying
+        // descendants `Resume::Chain`.
+        let fold = git_repo.recorded_lifted_row().ok().flatten();
+        discard_stale(git_repo, app, fold.as_ref());
+    }
+}
+
 /// Discard a stale journal, one written before the branch moved, keeping
 /// whatever uncommitted work the fold behind it recorded.
 ///
@@ -216,11 +250,7 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
 ///
 /// A rescue that fails keeps the journal: the record is the last thing pinning
 /// the tree the rescue could not name.
-fn discard_stale(
-    git_repo: &mut impl GitRepo,
-    app: &mut AppState,
-    fold: Option<&git_tailor::repo::LiftedRow>,
-) {
+fn discard_stale(git_repo: &mut impl GitRepo, app: &mut AppState, fold: Option<&LiftedRow>) {
     let rescued = match fold {
         Some(lifted) => git_repo.rescue_lifted_row(lifted),
         None => Ok(None),
@@ -253,7 +283,7 @@ mod tests {
     use super::*;
     use crate::mock_repo::{MockRepo, make_conflict_state, mock_lifted_row};
     use git_tailor::Oid;
-    use git_tailor::repo::{ConflictState, EditInProgress, LiftedRow, Resume, WorktreeSource};
+    use git_tailor::repo::{EditInProgress, Resume, WorktreeSource};
 
     /// The OID `MockRepo::head_oid` reports.
     fn mock_head() -> Oid {
@@ -637,6 +667,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_interrupted_edit_says_where_its_uncommitted_changes_went() {
+        let mut repo = MockRepo {
+            journal: Some(InProgress::Edit(EditInProgress::default())),
+            abort_edit_stash: Some(Oid::from("5".repeat(40))),
+            ..Default::default()
+        };
+        let app = recover(&mut repo);
+
+        let message = app.status.message.as_deref().unwrap_or_default();
+        assert!(message.contains("in stash 5555555"), "{message}");
+    }
+
     /// If the abort itself fails (e.g. refused by an untracked-file collision),
     /// the branch was never restored to the edit's original tip — restoring a
     /// pending auto-stash on top of it anyway would reapply a stash taken
@@ -665,6 +708,46 @@ mod tests {
             0,
             "must not restore the auto-stash when the branch was never restored"
         );
+    }
+
+    /// Not discarded, as the branch may only have been renamed.
+    #[test]
+    fn an_operation_whose_branch_is_missing_is_only_reported() {
+        let mut repo = MockRepo {
+            journal: Some(InProgress::Conflict(Box::new(conflict_at_head()))),
+            branch_status: Some(BranchStatus::Missing),
+            ..Default::default()
+        };
+        let app = recover(&mut repo);
+
+        let message = app.status.message.as_deref().unwrap_or_default();
+        assert!(message.contains("rename it back"), "{message}");
+        assert!(matches!(app.mode, AppMode::CommitList));
+        assert_eq!(repo.clear_journal_calls.get(), 0);
+        assert_eq!(repo.autostash_restore_calls.get(), 0);
+    }
+
+    #[test]
+    fn an_operation_waiting_on_another_branch_is_only_reported() {
+        for journal in [
+            InProgress::Edit(EditInProgress::default()),
+            InProgress::Conflict(Box::new(conflict_at_head())),
+            InProgress::WorktreeSquash(live_snapshot(WorktreeSource::Staged)),
+        ] {
+            let mut repo = MockRepo {
+                journal: Some(journal),
+                branch_status: Some(BranchStatus::NotCheckedOut),
+                ..Default::default()
+            };
+            let app = recover(&mut repo);
+
+            let message = app.status.message.as_deref().unwrap_or_default();
+            assert!(message.contains("waiting on "), "{message}");
+            assert!(matches!(app.mode, AppMode::CommitList));
+            assert_eq!(repo.restore_lifted_calls.get(), 0);
+            assert_eq!(repo.clear_journal_calls.get(), 0);
+            assert_eq!(repo.autostash_restore_calls.get(), 0);
+        }
     }
 
     /// A paused conflict is the one case the user is asked about, because

@@ -53,7 +53,7 @@ pub enum JournalStatus {
 }
 
 /// Summary of what [`GitRepo::clean_journal`] removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalCleanSummary {
     /// Number of `refs/git-tailor/*` refs deleted.
     pub refs_removed: usize,
@@ -66,6 +66,32 @@ pub struct JournalCleanSummary {
     /// a shape this version does not parse — counting the trees its pins still
     /// named that were kept instead. `None` when the record drove the rescue.
     pub trees_rescued: Option<usize>,
+    /// The interrupted operation discarded with the journal, when its branch
+    /// was not back on the commit it started from.
+    pub discarded_operation: Option<DiscardedOperation>,
+}
+
+/// An operation whose record was discarded with its branch part-way rewritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscardedOperation {
+    /// What was interrupted, as in "interrupted drop".
+    pub operation: String,
+    /// The branch it is on, by its short name.
+    pub branch: String,
+    /// Where the branch was before it.
+    pub original_tip: Oid,
+    pub restore_advice: RestoreAdvice,
+}
+
+/// How to get the commits of a discarded operation back on its branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreAdvice {
+    /// The branch is as the operation left it, so a reset loses nothing else.
+    ResetBranch,
+    /// The branch moved since, so a reset could lose newer commits.
+    CompareFirst,
+    /// It is gone.
+    RecreateBranch,
 }
 
 /// A working tree git-tailor kept when it had to discard the record naming it.
@@ -356,6 +382,27 @@ pub struct EditInProgress {
 }
 
 impl InProgress {
+    /// What was interrupted, as in "interrupted drop".
+    pub fn operation(&self) -> String {
+        match self {
+            InProgress::Conflict(c) => c.operation_label.trim().to_lowercase(),
+            InProgress::Edit(_) => "edit".to_string(),
+            InProgress::WorktreeSquash(s) => {
+                format!("squash of {}", s.source.label().to_lowercase())
+            }
+        }
+    }
+
+    /// Full name of the branch it is on. Empty in a record from before this was
+    /// tracked.
+    pub fn branch_refname(&self) -> &str {
+        match self {
+            InProgress::Conflict(c) => &c.branch_refname,
+            InProgress::Edit(e) => &e.branch_refname,
+            InProgress::WorktreeSquash(s) => &s.branch_refname,
+        }
+    }
+
     /// The pre-operation branch tip this record pins and restores, whichever
     /// kind of record it is.
     pub fn original_branch_oid(&self) -> &Oid {
@@ -363,6 +410,67 @@ impl InProgress {
             InProgress::Conflict(c) => &c.original_branch_oid,
             InProgress::Edit(e) => &e.original_branch_oid,
             InProgress::WorktreeSquash(s) => &s.tip_before,
+        }
+    }
+}
+
+/// An operation the journal says was interrupted, and whether that still
+/// describes the repository. Everything that acts on such an operation asks
+/// this, so that they agree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptedOperation {
+    pub record: InProgress,
+    pub branch_status: BranchStatus,
+}
+
+/// The branch of an interrupted operation, compared with how it was left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchStatus {
+    /// Checked out, and as the operation left it.
+    CheckedOut,
+    /// As the operation left it, but another branch is checked out. Recovery would
+    /// write to that one, which it has nothing to do with.
+    NotCheckedOut,
+    /// Moved since, so there is nothing left to go back to.
+    MovedOn,
+    /// Deleted or renamed. Nothing says which, and taking another branch for it
+    /// would rewrite that one.
+    Missing,
+}
+
+impl InterruptedOperation {
+    /// The branch it is on, by its short name.
+    pub fn branch(&self) -> &str {
+        short_branch(self.record.branch_refname())
+    }
+}
+
+/// `refname` as the user knows it.
+pub(crate) fn short_branch(refname: &str) -> &str {
+    refname.strip_prefix("refs/heads/").unwrap_or(refname)
+}
+
+impl std::fmt::Display for InterruptedOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let operation = self.record.operation();
+        match self.branch_status {
+            BranchStatus::CheckedOut => write!(
+                f,
+                "Interrupted {operation} not recovered: restart gt to recover it, or to see \
+                 what is in the way"
+            ),
+            BranchStatus::NotCheckedOut => write!(
+                f,
+                "Interrupted {operation} waiting on {}: switch there and run gt to recover it",
+                self.branch()
+            ),
+            BranchStatus::MovedOn => write!(f, "Interrupted {operation} is out of date"),
+            BranchStatus::Missing => write!(
+                f,
+                "Interrupted {operation} was on {}, which is gone: rename it back, or see \
+                 `gt --clean-journal` for how to restore it",
+                self.branch()
+            ),
         }
     }
 }
@@ -659,6 +767,33 @@ pub trait RepoRead {
     /// Whether the next [`redo`](RepoWrite::redo) leaves the working tree untouched.
     /// See [`pending_undo_skips_autostash`](Self::pending_undo_skips_autostash).
     fn pending_redo_skips_autostash(&self) -> Result<bool>;
+
+    /// Whether the journal holds anything to recover, undo or redo.
+    fn has_journal_entries(&self) -> Result<bool>;
+
+    /// The interrupted operation in the journal, if any.
+    fn interrupted_operation(&self) -> Result<Option<InterruptedOperation>>;
+
+    /// Refuse to start an operation while an interrupted one is waiting to be
+    /// recovered: the journal holds one, and recording a second would lose the
+    /// first.
+    fn refuse_if_operation_interrupted(&self) -> Result<()> {
+        let Some(interrupted) = self.interrupted_operation()? else {
+            return Ok(());
+        };
+        let refuses = match interrupted.branch_status {
+            BranchStatus::NotCheckedOut | BranchStatus::Missing => true,
+            // A fold is a step of an operation that is still running.
+            BranchStatus::CheckedOut => {
+                !matches!(interrupted.record, InProgress::WorktreeSquash(_))
+            }
+            BranchStatus::MovedOn => false,
+        };
+        if refuses {
+            anyhow::bail!("{interrupted}");
+        }
+        Ok(())
+    }
 }
 
 /// Every history-mutating and journal/undo/staging operation on a repository —
@@ -832,7 +967,10 @@ pub trait RepoWrite {
     /// Abort (or crash-recover) an in-progress edit: restore the branch to its
     /// original tip and check it out, using the branch name and original tip
     /// recorded in the in-progress journal. A no-op when no edit is in progress.
-    fn abort_edit(&mut self) -> Result<()>;
+    ///
+    /// Uncommitted changes are stashed, and the stash returned, or refuse the
+    /// abort when auto-stash is off.
+    fn abort_edit(&mut self) -> Result<Option<Oid>>;
 
     /// Resume a conflicted rebase after the user has resolved conflicts.
     ///
@@ -919,7 +1057,7 @@ pub trait RepoWrite {
     /// to the tip recorded before it ran (and moving the record to the redo
     /// stack). Refuses if the working tree is dirty; reports
     /// [`UndoOutcome::Stale`] and discards the stack if the branch no longer
-    /// matches the recorded post-operation tip.
+    /// matches the recorded post-operation tip, or is another one.
     ///
     /// Undoing a working-tree fold moves the branch and the index and leaves the
     /// files alone, which restores everything a fold that ran cleanly touched —
