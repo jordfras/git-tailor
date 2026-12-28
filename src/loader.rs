@@ -155,8 +155,9 @@ impl Base {
 
     /// `why` says what was wrong with `origin/HEAD`, whose remote setting it
     /// right is what stops the guessing, so the note says how when there is one.
-    fn fallen_back_to(reference: &str, name: &str, why: &OriginHead) -> Self {
-        let set_head = if name.starts_with("origin/") || matches!(why, OriginHead::Gone(_)) {
+    fn fallen_back_to(reference: &str, name: &str, why: &UnusableOriginHead) -> Self {
+        let set_head = if name.starts_with("origin/") || matches!(why, UnusableOriginHead::Gone(_))
+        {
             " `git remote set-head origin --auto` sets origin/HEAD."
         } else {
             ""
@@ -171,15 +172,21 @@ impl Base {
     }
 }
 
-/// Why `origin/HEAD` could not name the base.
+/// What `origin/HEAD` says about the base.
 enum OriginHead {
+    Branch(String),
+    Unusable(UnusableOriginHead),
+}
+
+/// Why `origin/HEAD` could not name the base.
+enum UnusableOriginHead {
     /// Missing, or set to a commit rather than a branch.
     NotSet,
     /// It names this remote branch, which no longer exists.
     Gone(String),
 }
 
-impl std::fmt::Display for OriginHead {
+impl std::fmt::Display for UnusableOriginHead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotSet => write!(f, "origin/HEAD is not set to a branch"),
@@ -198,21 +205,28 @@ const FALLBACK_BASES: [(&str, &str); 4] = [
     ("refs/heads/master", "master"),
 ];
 
+fn read_origin_head(git_repo: &impl RepoRead) -> Result<OriginHead> {
+    let Some(base) = git_repo
+        .default_branch()
+        .context("failed to resolve default branch from origin/HEAD")?
+    else {
+        return Ok(OriginHead::Unusable(UnusableOriginHead::NotSet));
+    };
+    // A remote that renamed its default branch leaves origin/HEAD naming the old
+    // one once a fetch prunes it.
+    if !git_repo.has_reference(&format!("refs/remotes/{base}"))? {
+        return Ok(OriginHead::Unusable(UnusableOriginHead::Gone(base)));
+    }
+    Ok(OriginHead::Branch(base))
+}
+
 fn resolve_base_branch(git_repo: &impl RepoRead, cli: &Cli) -> Result<Base> {
     if let Some(base) = &cli.base {
         return Ok(Base::given(base.clone()));
     }
-    let why = match git_repo
-        .default_branch()
-        .context("failed to resolve default branch from origin/HEAD")?
-    {
-        // A remote that renamed its default branch leaves origin/HEAD naming the
-        // old one once a fetch prunes it.
-        Some(base) if !git_repo.has_reference(&format!("refs/remotes/{base}"))? => {
-            OriginHead::Gone(base)
-        }
-        Some(base) => return Ok(Base::origin_head(base)),
-        None => OriginHead::NotSet,
+    let why = match read_origin_head(git_repo)? {
+        OriginHead::Branch(base) => return Ok(Base::origin_head(base)),
+        OriginHead::Unusable(why) => why,
     };
     for (full_name, base) in FALLBACK_BASES {
         if git_repo.has_reference(full_name)? {
@@ -226,8 +240,10 @@ fn resolve_base_branch(git_repo: &impl RepoRead, cli: &Cli) -> Result<Base> {
 }
 
 /// Load commits and diffs with a live counter dialog, then optionally build the
-/// hunk group matrix. Updates `app` in place and sets `app.mode = CommitList`;
-/// on a cancel or an error the loading dialog is left for the caller to replace.
+/// hunk group matrix. The range starts at `from_oid`; where it ends, and how the
+/// matrix is built, is as `app` says. Updates `app` in place and sets
+/// `app.mode = CommitList`; on a cancel or an error the loading dialog is left
+/// for the caller to replace.
 ///
 /// When `app.list` has rows (reload case), the dialog is shown as an
 /// overlay on top of the existing commit list. When empty (initial load), the
@@ -239,38 +255,15 @@ pub fn load_with_progress(
     terminal_guard: &mut TerminalGuard,
     app: &mut AppState,
     from_oid: &Oid,
-    reference_oid: &Oid,
-    include_reference_oid: bool,
-    full: bool,
 ) -> Result<bool> {
-    let total = git_repo.commit_walker(from_oid, reference_oid)?.count();
-    app.mode = AppMode::Loading {
-        title: "Loading Commits",
-        message: "Loading commits\u{2026}",
-        progress: Some((0, total)),
-        escape: None,
-    };
-    terminal_guard
-        .terminal()
-        .draw(|frame| views::loading::render(app, frame))?;
-
-    let Some(raw) = walk_commits(
-        git_repo,
-        terminal_guard,
-        app,
-        from_oid,
-        reference_oid,
-        total,
-    )?
-    else {
+    let Some(mut diffs) = walk_commits(git_repo, terminal_guard, app, from_oid)? else {
         return Ok(false);
     };
-
-    let mut diffs = raw;
     diffs.reverse();
-    diffs.retain(|d| {
-        include_reference_oid || d.commit.oid != VirtualOid::Real(reference_oid.clone())
-    });
+    if !app.include_reference_oid {
+        let reference = VirtualOid::Real(app.reference_oid.clone());
+        diffs.retain(|d| d.commit.oid != reference);
+    }
 
     diffs.extend(
         [
@@ -280,7 +273,7 @@ pub fn load_with_progress(
         .into_iter()
         .flatten(),
     );
-    let matrix = match build_hunk_group_matrix(terminal_guard, app, &diffs, full)? {
+    let matrix = match build_hunk_group_matrix(terminal_guard, app, &diffs)? {
         HunkGroupMatrixBuild::Built(matrix) => Some(matrix),
         HunkGroupMatrixBuild::Skipped => None,
         HunkGroupMatrixBuild::Interrupted => return Ok(false),
@@ -309,83 +302,65 @@ pub fn reload(
     app: &mut AppState,
     select: Option<usize>,
 ) {
-    let before = app.mode.clone();
-    let shown = match before {
-        AppMode::CommitDetail => app.list.selected().map(|c| Shown {
-            oid: c.oid.clone(),
-            offset: app.detail.v.offset,
-        }),
-        _ => None,
+    let start = ReloadStart {
+        shown: match app.mode {
+            AppMode::CommitDetail => app.list.selected().map(|c| ShownCommit {
+                oid: c.oid.clone(),
+                offset: app.detail.v.offset,
+            }),
+            _ => None,
+        },
+        mode: app.mode.clone(),
+        select,
     };
-    let loaded = git_repo.head_oid().and_then(|head_oid| {
-        let reference_oid = app.reference_oid.clone();
-        let include_reference_oid = app.include_reference_oid;
-        let full = app.full_fragmap;
-        load_with_progress(
-            git_repo,
-            terminal_guard,
-            app,
-            &head_oid,
-            &reference_oid,
-            include_reference_oid,
-            full,
-        )
-    });
-    settle_reload(git_repo, app, before, shown, loaded, select);
+    let loaded = git_repo
+        .head_oid()
+        .and_then(|head_oid| load_with_progress(git_repo, terminal_guard, app, &head_oid));
+    settle_reload(git_repo, app, start, loaded);
 }
 
-/// The commit the detail view showed when a refresh started, and how far down.
-struct Shown {
+/// What was on screen when a reload started, and which row to land on.
+struct ReloadStart {
+    mode: AppMode,
+    /// What the detail view showed, if that was open.
+    shown: Option<ShownCommit>,
+    /// As for [`reload`].
+    select: Option<usize>,
+}
+
+struct ShownCommit {
     oid: VirtualOid,
+    /// How far down the view was scrolled.
     offset: usize,
 }
 
-/// Put the screen right once a reload is over. `before` is the mode the reload
-/// started from, `shown` what the detail view showed if that is where, and
-/// `loaded` what [`load_with_progress`] returned.
+/// Put the screen right once a reload is over. `loaded` is what
+/// [`load_with_progress`] returned.
 fn settle_reload(
     git_repo: &impl RepoRead,
     app: &mut AppState,
-    before: AppMode,
-    shown: Option<Shown>,
+    start: ReloadStart,
     loaded: Result<bool>,
-    select: Option<usize>,
 ) {
     match loaded {
         Err(e) => {
-            app.mode = before;
+            app.mode = start.mode;
             app.set_error_message(format!("Reload failed: {e:#}"));
         }
         // A load lands on the list, which is right after an operation but not
         // after refreshing the detail view.
         Ok(true) => {
-            match shown {
-                Some(shown) => match app.list.commits().position(|c| c.oid == shown.oid) {
-                    Some(index) => {
-                        app.list.selection_index = index;
-                        app.detail.v.offset = shown.offset;
-                        app.mode = before;
-                    }
-                    None => {
-                        app.detail.search.clear();
-                        app.set_error_message(
-                            "The commit the detail view showed is no longer on the branch",
-                        );
-                    }
-                },
-                None => {
-                    if let Some(index) = select {
-                        app.list.selection_index =
-                            index.min(app.list.rows().len().saturating_sub(1));
-                    }
-                }
+            if let Some(shown) = start.shown {
+                return_to_detail_view(app, start.mode, &shown);
+            } else if let Some(index) = start.select {
+                app.list.selection_index = index.min(app.list.rows().len().saturating_sub(1));
             }
             if app.list.search.state.active {
                 app.list.point_search_at_selection();
             }
         }
         Ok(false) => {
-            app.mode = before;
+            app.mode = start.mode;
             app.set_error_message(
                 "Reload canceled — the list may be out of date; press R to reload",
             );
@@ -396,7 +371,20 @@ fn settle_reload(
     }
 }
 
-/// Walk commits from `from_oid` back to `reference_oid`, collecting each
+/// Go back to the commit the detail view showed, wherever its row is now, or
+/// stay on the list when it is gone.
+fn return_to_detail_view(app: &mut AppState, detail_view: AppMode, shown: &ShownCommit) {
+    let Some(index) = app.list.commits().position(|c| c.oid == shown.oid) else {
+        app.detail.search.clear();
+        app.set_error_message("The commit the detail view showed is no longer on the branch");
+        return;
+    };
+    app.list.selection_index = index;
+    app.detail.v.offset = shown.offset;
+    app.mode = detail_view;
+}
+
+/// Walk commits from `from_oid` back to the reference point, collecting each
 /// commit's fragmap diff. Renders a live counter dialog at ~60 fps and polls
 /// for Ctrl-C between frames.
 ///
@@ -407,10 +395,12 @@ fn walk_commits(
     terminal_guard: &mut TerminalGuard,
     app: &mut AppState,
     from_oid: &Oid,
-    reference_oid: &Oid,
-    total: usize,
 ) -> Result<Option<Vec<CommitDiff>>> {
-    let walker = git_repo.commit_walker(from_oid, reference_oid)?;
+    let reference_oid = app.reference_oid.clone();
+    let total = git_repo.commit_walker(from_oid, &reference_oid)?.count();
+    draw_commits_loaded(terminal_guard, app, 0, total)?;
+
+    let walker = git_repo.commit_walker(from_oid, &reference_oid)?;
     let mut raw: Vec<CommitDiff> = Vec::new();
 
     let render_interval = std::time::Duration::from_millis(16);
@@ -430,15 +420,7 @@ fn walk_commits(
         let now = std::time::Instant::now();
         if now.duration_since(last_render) >= render_interval {
             last_render = now;
-            app.mode = AppMode::Loading {
-                title: "Loading Commits",
-                message: "Loading commits\u{2026}",
-                progress: Some((raw.len(), total)),
-                escape: None,
-            };
-            terminal_guard
-                .terminal()
-                .draw(|frame| views::loading::render(app, frame))?;
+            draw_commits_loaded(terminal_guard, app, raw.len(), total)?;
 
             if waiting_key().is_some_and(|key| is_force_quit(&key)) {
                 return Ok(None);
@@ -447,6 +429,24 @@ fn walk_commits(
     }
 
     Ok(Some(raw))
+}
+
+fn draw_commits_loaded(
+    terminal_guard: &mut TerminalGuard,
+    app: &mut AppState,
+    loaded: usize,
+    total: usize,
+) -> Result<()> {
+    app.mode = AppMode::Loading {
+        title: "Loading Commits",
+        message: "Loading commits\u{2026}",
+        progress: Some((loaded, total)),
+        escape: None,
+    };
+    terminal_guard
+        .terminal()
+        .draw(|frame| views::loading::render(app, frame))?;
+    Ok(())
 }
 
 /// How building the hunk group matrix ended.
@@ -464,8 +464,8 @@ fn build_hunk_group_matrix(
     terminal_guard: &mut TerminalGuard,
     app: &mut AppState,
     diffs: &[CommitDiff],
-    full: bool,
 ) -> Result<HunkGroupMatrixBuild> {
+    let full = app.full_fragmap;
     let mut screen = ProgressScreen::new(terminal_guard, "Hunk Group Matrix");
     let result = fragmap::build_fragmap(diffs, !full, &mut |phase| match phase {
         FragMapProgress::ClusteringFile {
@@ -804,14 +804,7 @@ mod tests {
             ..AppState::default()
         };
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitList,
-            None,
-            Err(anyhow::anyhow!("unreadable file")),
-            None,
-        );
+        settle_list_reload(&mut app, Err(anyhow::anyhow!("unreadable file")), None);
 
         assert!(matches!(app.mode, AppMode::CommitList), "{:?}", app.mode);
         assert!(app.status.is_error());
@@ -865,29 +858,43 @@ mod tests {
             .collect()
     }
 
-    fn shown(oid: &str, offset: usize) -> Option<Shown> {
-        Some(Shown {
-            oid: commit(oid).oid,
-            offset,
-        })
+    fn settle_list_reload(app: &mut AppState, loaded: Result<bool>, select: Option<usize>) {
+        let start = ReloadStart {
+            mode: AppMode::CommitList,
+            shown: None,
+            select,
+        };
+        settle_reload(&MockRepo::default(), app, start, loaded);
+    }
+
+    /// A refresh of the detail view that showed commit `b`, scrolled to `offset`.
+    fn settle_refresh_of_b(app: &mut AppState, offset: usize) {
+        let start = ReloadStart {
+            mode: AppMode::CommitDetail,
+            shown: Some(ShownCommit {
+                oid: commit("b").oid,
+                offset,
+            }),
+            select: None,
+        };
+        settle_reload(&MockRepo::default(), app, start, Ok(true));
+    }
+
+    /// Three commits that all match the search, with the cursor on the last.
+    fn searched_list() -> AppState {
+        let mut app = loaded_list_of(matching(&["a", "b", "c"]));
+        app.list.adopt_search("match".to_string());
+        assert_eq!(app.list.search.state.match_index, Some(2));
+        app
     }
 
     /// The current match is the one at the row the reload lands on, not the
     /// row the cursor was on while the list was replaced.
     #[test]
     fn a_reload_points_an_active_search_at_the_row_it_lands_on() {
-        let mut app = loaded_list_of(matching(&["a", "b", "c"]));
-        app.list.adopt_search("match".to_string());
-        assert_eq!(app.list.search.state.match_index, Some(2));
+        let mut app = searched_list();
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitList,
-            None,
-            Ok(true),
-            Some(0),
-        );
+        settle_list_reload(&mut app, Ok(true), Some(0));
 
         assert_eq!(app.list.search.state.match_index, Some(0));
     }
@@ -895,18 +902,10 @@ mod tests {
     /// A canceled reload leaves the rows, and so the current match, as they were.
     #[test]
     fn a_canceled_reload_keeps_the_current_match() {
-        let mut app = loaded_list_of(matching(&["a", "b", "c"]));
-        app.list.adopt_search("match".to_string());
+        let mut app = searched_list();
         app.list.search.state.match_index = Some(0);
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitList,
-            None,
-            Ok(false),
-            None,
-        );
+        settle_list_reload(&mut app, Ok(false), None);
 
         assert_eq!(app.list.search.state.match_index, Some(0));
     }
@@ -917,14 +916,7 @@ mod tests {
     fn refreshing_the_detail_view_stays_on_the_commit_it_shows() {
         let mut app = loaded_list(&["a", "b", "new"]);
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitDetail,
-            shown("b", 0),
-            Ok(true),
-            None,
-        );
+        settle_refresh_of_b(&mut app, 0);
 
         assert!(matches!(app.mode, AppMode::CommitDetail), "{:?}", app.mode);
         assert_eq!(app.list.selection_index, 1);
@@ -934,14 +926,7 @@ mod tests {
     fn refreshing_the_detail_view_keeps_its_scroll_position() {
         let mut app = loaded_list(&["a", "b"]);
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitDetail,
-            shown("b", 300),
-            Ok(true),
-            None,
-        );
+        settle_refresh_of_b(&mut app, 300);
 
         assert_eq!(app.detail.v.offset, 300);
     }
@@ -951,14 +936,7 @@ mod tests {
     fn refreshing_a_commit_no_longer_listed_goes_back_to_the_list() {
         let mut app = loaded_list(&["a", "c"]);
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitDetail,
-            shown("b", 0),
-            Ok(true),
-            None,
-        );
+        settle_refresh_of_b(&mut app, 0);
 
         assert!(matches!(app.mode, AppMode::CommitList), "{:?}", app.mode);
         assert!(app.status.message.is_some());
@@ -973,14 +951,7 @@ mod tests {
         app.detail.search.active = true;
         app.detail.search.matches = vec![3, 7];
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitDetail,
-            shown("b", 0),
-            Ok(true),
-            None,
-        );
+        settle_refresh_of_b(&mut app, 0);
 
         assert!(!app.detail.search.active);
         assert!(app.detail.search.query.is_empty());
@@ -993,14 +964,7 @@ mod tests {
     fn a_canceled_reload_says_the_list_may_be_out_of_date() {
         let mut app = AppState::default();
 
-        settle_reload(
-            &MockRepo::default(),
-            &mut app,
-            AppMode::CommitList,
-            None,
-            Ok(false),
-            None,
-        );
+        settle_list_reload(&mut app, Ok(false), None);
 
         let message = app.status.message.as_deref().unwrap_or_default();
         assert!(message.contains("press R"), "{message:?}");
