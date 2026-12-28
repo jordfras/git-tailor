@@ -168,22 +168,33 @@ fn an_untouched_file_stays_conflicted_under_autocrlf() {
     assert!(still_conflicted(&test, &state));
 }
 
+#[cfg(unix)]
+fn point_link_at(test: &common::TestRepo, target: &str) {
+    let link = test.repo.workdir().unwrap().join("link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(target, &link).unwrap();
+}
+
+/// A conflict between `link` pointing at `one` and at `three`.
+#[cfg(unix)]
+fn conflict_over_a_link(test: &common::TestRepo) -> ConflictState {
+    let [_, to_drop, head] = ["one", "two", "three"].map(|target| {
+        point_link_at(test, target);
+        test.commit_path("link", target)
+    });
+    expect_rebase_conflict!(
+        test.git_repo()
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    )
+}
+
 /// Dangling, as a link into a build directory may well be.
 #[test]
 #[cfg(unix)]
 fn an_untouched_symlink_stays_conflicted() {
     let test = common::TestRepo::new();
-    let link = test.repo.workdir().unwrap().join("link");
-    let [_, to_drop, head] = ["one", "two", "three"].map(|target| {
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        test.commit_path("link", target)
-    });
-    let state = expect_rebase_conflict!(
-        test.git_repo()
-            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
-            .unwrap()
-    );
+    let state = conflict_over_a_link(&test);
     assert!(still_conflicted(&test, &state));
 
     let mut git_repo = test.git_repo();
@@ -193,4 +204,48 @@ fn an_untouched_symlink_stays_conflicted() {
     assert_rebase_complete!(git_repo.rebase_continue(&state).unwrap());
     let tree = test.repo.head().unwrap().peel_to_tree().unwrap();
     assert!(tree.get_name("link").is_some(), "kept, not deleted");
+}
+
+#[test]
+#[cfg(unix)]
+fn pointing_a_link_at_another_directory_resolves_it() {
+    let test = common::TestRepo::new();
+    for dir in ["one", "two", "three"] {
+        test.commit_file(&format!("{dir}/file"), "content\n", dir);
+    }
+    let state = conflict_over_a_link(&test);
+    point_link_at(&test, "three");
+    assert!(!still_conflicted(&test, &state));
+}
+
+#[test]
+#[cfg(unix)]
+fn an_unreadable_file_does_not_keep_the_others_from_being_staged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let test = common::TestRepo::new();
+    let [_, to_drop, head] = ["one\n", "two\n", "three\n"]
+        .map(|content| test.commit_files(&[("a.txt", content), ("b.txt", content)], "both"));
+    let state = expect_rebase_conflict!(
+        test.git_repo()
+            .drop_commit(&Oid::from(to_drop), &Oid::from(head))
+            .unwrap()
+    );
+    let unreadable = test.repo.workdir().unwrap().join("a.txt");
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&unreadable).is_ok() {
+        return; // Root reads it anyway.
+    }
+    test.write_file("b.txt", "merged\n");
+
+    let mut git_repo = test.git_repo();
+    assert!(
+        git_repo
+            .auto_stage_resolved_conflicts(&state.conflicting_files)
+            .is_err()
+    );
+    assert_eq!(
+        git_repo.read_conflicting_files(),
+        [std::path::PathBuf::from("a.txt")]
+    );
 }
