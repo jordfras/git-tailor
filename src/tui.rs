@@ -76,19 +76,13 @@ pub fn run(cli: &Cli) -> Result<()> {
     if !tui.load(&bounds, cli.full)? {
         return tui.shutdown();
     }
-    // Working-tree rows alone are nothing to rewrite.
-    if tui.app.list.commits().all(|c| c.oid.as_oid().is_none()) {
-        tui.shutdown()?;
-        if let Some(note) = bounds.fallback_note {
-            eprintln!("{note}");
-        }
-        eprintln!("No commits to display.");
-        return Ok(());
-    }
-
     // Before recovery, whose message matters more and replaces it.
     if let Some(note) = bounds.fallback_note {
         tui.app.status.set_notice(note);
+    } else if let Some(base) = bounds.no_commits_beyond {
+        tui.app
+            .status
+            .set_notice(format!("The branch has no commits beyond {base}"));
     }
     check_journal_recovery(&mut tui.git_repo, &mut tui.app);
 

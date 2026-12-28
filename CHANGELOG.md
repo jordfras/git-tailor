@@ -16,6 +16,10 @@ The format is based on
 
 ### Fixed
 
+- `gt` starts on a branch without commits of its own when there is something to
+  show: staged or unstaged changes, an operation to undo or redo, or one that was
+  interrupted. Killing `gt` in a conflict over the first commit of a branch left
+  the branch without its commits and no way to recover them from `gt`
 - `gt completions` refuses a flag or base branch given before it, such as
   `gt --clean-journal completions`, instead of running alone and silently
   ignoring it

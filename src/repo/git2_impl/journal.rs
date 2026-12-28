@@ -469,6 +469,10 @@ fn save(repo: &mut Git2Repo, doc: &mut JournalDoc) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn has_entries(repo: &Git2Repo) -> Result<bool> {
+    Ok(!is_empty(&load_doc(repo)?))
+}
+
 /// Whether the document holds nothing worth persisting.
 fn is_empty(doc: &JournalDoc) -> bool {
     doc.in_progress.is_none()

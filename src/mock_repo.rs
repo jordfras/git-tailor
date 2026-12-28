@@ -365,6 +365,10 @@ impl RepoRead for MockRepo {
     fn pending_redo_skips_autostash(&self) -> anyhow::Result<bool> {
         Ok(self.redo_skips_autostash)
     }
+
+    fn has_journal_entries(&self) -> anyhow::Result<bool> {
+        unimplemented!()
+    }
 }
 
 impl RepoWrite for MockRepo {

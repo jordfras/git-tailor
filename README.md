@@ -66,7 +66,9 @@ gt                   # auto-detect default branch (origin/HEAD, else origin/main
 The optional argument is the base: the branch or point you forked from,
 typically the target branch of your pull request. The base does not need to be a
 direct ancestor of `HEAD` — the **merge-base** (common ancestor) between the base
-and `HEAD` is the reference point, and every commit after that is shown.
+and `HEAD` is the reference point, and every commit after that is shown. On a branch
+with no commits yet, `gt` starts if there are staged or unstaged changes, or an
+operation to undo, redo or recover.
 
 `gt` also has options for things like reversing the commit order, browsing the
 complete repository history, choosing a hunk group matrix theme, and printing

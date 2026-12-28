@@ -16,7 +16,7 @@
 // progress display, and matrix confirmation.
 
 use anyhow::{Context, Result};
-use git_tailor::repo::{RepoRead, RepoWrite};
+use git_tailor::repo::{GitRepo, RepoRead};
 use git_tailor::{
     CommitDiff, CommitInfo, Oid, VirtualOid,
     app::{AppMode, AppState, LoadingEscape, is_force_quit},
@@ -113,9 +113,17 @@ pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<OidBoun
     })
 }
 
-/// Whether the TUI would have nothing to offer.
-pub fn has_nothing_to_show(_git_repo: &mut impl RepoWrite, bounds: &OidBounds) -> Result<bool> {
-    Ok(bounds.no_commits_beyond.is_some())
+/// Whether the TUI would have nothing to offer: no commits, no uncommitted
+/// changes, and no operation to recover, undo or redo.
+pub fn has_nothing_to_show(git_repo: &mut impl GitRepo, bounds: &OidBounds) -> Result<bool> {
+    if bounds.no_commits_beyond.is_none() {
+        return Ok(false);
+    }
+    // Undo history the branch has moved on from is no reason to start.
+    let _ = git_repo.prune_stale_journal();
+    Ok(!git_repo.has_journal_entries()?
+        && git_repo.staged_diff_for_fragmap()?.is_none()
+        && git_repo.unstaged_diff_for_fragmap()?.is_none())
 }
 
 /// The base to list commits from.
@@ -514,7 +522,7 @@ mod tests {
     use super::*;
     use crate::mock_repo::MockRepo;
     use git_tailor::app::CommitListState;
-    use git_tailor::repo::{Git2Repo, RebaseOutcome};
+    use git_tailor::repo::{Git2Repo, RebaseOutcome, RepoWrite};
 
     fn resolve(repo: &MockRepo, args: &[&str]) -> Result<Base> {
         use clap::Parser;
@@ -704,7 +712,7 @@ mod tests {
             let (dir, mut git_repo, _) = branch_from_main(&[]);
             std::fs::write(dir.path().join("f"), "changed\n").unwrap();
             if stage {
-                git_repo.stage_file(std::path::Path::new("f")).unwrap();
+                RepoWrite::stage_file(&mut git_repo, std::path::Path::new("f")).unwrap();
             }
             assert!(!nothing_to_show(&mut git_repo), "staged: {stage}");
         }

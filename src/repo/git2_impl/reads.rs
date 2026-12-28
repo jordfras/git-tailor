@@ -243,6 +243,10 @@ impl RepoRead for Git2Repo {
     fn pending_redo_skips_autostash(&self) -> Result<bool> {
         journal::pending_redo_skips_autostash(self)
     }
+
+    fn has_journal_entries(&self) -> Result<bool> {
+        journal::has_entries(self)
+    }
 }
 
 /// Resolve our hex-string `Oid` to the `git2::Oid` of the object it names.

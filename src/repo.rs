@@ -659,6 +659,9 @@ pub trait RepoRead {
     /// Whether the next [`redo`](RepoWrite::redo) leaves the working tree untouched.
     /// See [`pending_undo_skips_autostash`](Self::pending_undo_skips_autostash).
     fn pending_redo_skips_autostash(&self) -> Result<bool>;
+
+    /// Whether the journal holds anything to recover, undo or redo.
+    fn has_journal_entries(&self) -> Result<bool>;
 }
 
 /// Every history-mutating and journal/undo/staging operation on a repository —
