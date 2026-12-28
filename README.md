@@ -250,7 +250,8 @@ or, with `--no-stash`, the operation refuses to run. As with any history
 rewriting, having the branch pushed to a
 remote is still a good extra safety net. Should the recovery state ever get
 stuck, `gt --clean-journal` discards the journal and this working tree's
-git-tailor refs, then exits without opening the TUI. It keeps any uncommitted
+git-tailor refs, then exits without opening the TUI. If that leaves a branch
+part-way rewritten, it prints the command that restores it. It keeps any uncommitted
 work it finds, saving it under `refs/git-tailor/rescue/*` — including when the
 journal is the thing it cannot read, where it keeps everything the refs still
 point at rather than guessing; `gt --list-rescued`

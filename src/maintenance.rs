@@ -17,7 +17,7 @@
 //! `--drop-rescued`.
 
 use anyhow::Result;
-use git_tailor::repo::RepoWrite;
+use git_tailor::repo::{RepoWrite, UnfinishedOperation};
 
 use crate::cli::Cli;
 use crate::{open_repo, session_lock};
@@ -40,6 +40,9 @@ pub fn clean_journal(cli: &Cli) -> Result<()> {
         "Cleaned git-tailor state: removed {} ref(s){journal_note}.",
         summary.refs_removed
     );
+    if let Some(unfinished) = &summary.unfinished {
+        println!("{}", way_back(unfinished));
+    }
     // Ahead of the count below, which the kept trees are part of: this is what
     // says where they came from. Only when there are some: a journal whose
     // record could not be used but pinned nothing has cost the user nothing,
@@ -60,6 +63,21 @@ pub fn clean_journal(cli: &Cli) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// How to undo what a discarded operation had done to its branch.
+fn way_back(unfinished: &UnfinishedOperation) -> String {
+    let UnfinishedOperation {
+        operation,
+        branch,
+        original_tip,
+    } = unfinished;
+    format!(
+        "Discarded an interrupted {operation}, which left {branch} part-way rewritten: \
+         commits may be missing from it. To go back to where it was, check out {branch} \
+         and run this, which also discards uncommitted changes:\n    \
+         git reset --hard {original_tip}"
+    )
 }
 
 /// Show every rescued working tree (`--list-rescued`) and return.

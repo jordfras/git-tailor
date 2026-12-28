@@ -370,6 +370,27 @@ pub struct EditInProgress {
 }
 
 impl InProgress {
+    /// What was interrupted, as in "interrupted drop".
+    pub fn operation(&self) -> String {
+        match self {
+            InProgress::Conflict(c) => c.operation_label.trim().to_lowercase(),
+            InProgress::Edit(_) => "edit".to_string(),
+            InProgress::WorktreeSquash(s) => {
+                format!("squash of {}", s.source.label().to_lowercase())
+            }
+        }
+    }
+
+    /// Full name of the branch it is on. Empty in a record from before this was
+    /// tracked.
+    pub fn branch_refname(&self) -> &str {
+        match self {
+            InProgress::Conflict(c) => &c.branch_refname,
+            InProgress::Edit(e) => &e.branch_refname,
+            InProgress::WorktreeSquash(s) => &s.branch_refname,
+        }
+    }
+
     /// The pre-operation branch tip this record pins and restores, whichever
     /// kind of record it is.
     pub fn original_branch_oid(&self) -> &Oid {

@@ -182,6 +182,10 @@ pub struct Cli {
     /// found by namespace so stray refs go even if the journal is missing. A
     /// manual escape hatch for when recovery state gets stuck.
     ///
+    /// An interrupted operation can no longer be recovered afterwards, and may
+    /// have left commits off its branch. If so, the command that brings them
+    /// back is printed. Starting `gt` on that branch instead recovers it.
+    ///
     /// Rescued working trees (`refs/git-tailor/rescue/*`) are kept — each is
     /// uncommitted work with no other copy. See `--drop-rescued`. When the
     /// journal cannot be read, every tree the pins still name is kept as one

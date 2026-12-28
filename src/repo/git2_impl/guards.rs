@@ -137,34 +137,23 @@ impl Git2Repo {
         let Some(record) = journal::interrupted(self)? else {
             return Ok(None);
         };
-        let (operation, branch, waiting) = match &record {
+        let branch = record.branch_refname();
+        let waiting = match &record {
             // An edit's shell may leave HEAD detached, which is still the edit.
-            InProgress::Edit(edit) => (
-                "edit".to_string(),
-                &edit.branch_refname,
-                !self.inner.head_detached()?,
-            ),
-            InProgress::Conflict(state) => (
-                state.operation_label.trim().to_lowercase(),
-                &state.branch_refname,
-                self.is_branch_at(&state.branch_refname, &state.new_tip_oid),
-            ),
-            InProgress::WorktreeSquash(fold) => (
-                format!("squash of {}", fold.source.label().to_lowercase()),
-                &fold.branch_refname,
-                self.is_branch_at(&fold.branch_refname, &fold.temp_oid),
-            ),
+            InProgress::Edit(_) => !self.inner.head_detached()?,
+            InProgress::Conflict(state) => self.is_branch_at(branch, &state.new_tip_oid),
+            InProgress::WorktreeSquash(fold) => self.is_branch_at(branch, &fold.temp_oid),
         };
         let elsewhere = waiting && self.refuse_if_branch_switched(branch).is_err();
         Ok(elsewhere.then(|| InterruptedElsewhere {
-            operation,
+            operation: record.operation(),
             branch: branch.trim_start_matches("refs/heads/").to_string(),
         }))
     }
 
     /// Whether `branch` is still where an operation left it. Once it has moved
     /// on there is nothing to go back to.
-    fn is_branch_at(&self, branch: &str, left_at: &Oid) -> bool {
+    pub(super) fn is_branch_at(&self, branch: &str, left_at: &Oid) -> bool {
         self.inner
             .refname_to_id(branch)
             .is_ok_and(|tip| Oid::from(tip) == *left_at)

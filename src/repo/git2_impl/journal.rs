@@ -43,7 +43,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::durable_file;
 
-use super::super::{InProgress, JournalCleanSummary, JournalStatus, LiftedRow, UndoOutcome};
+use super::super::{
+    InProgress, JournalCleanSummary, JournalStatus, LiftedRow, UndoOutcome, UnfinishedOperation,
+};
 use super::Git2Repo;
 use crate::Oid;
 use crate::repo::RepoRead;
@@ -801,7 +803,44 @@ pub(super) fn clean(repo: &mut Git2Repo) -> Result<JournalCleanSummary> {
         rescue_refs_kept,
         // The caller knows whether the journal could be read; this does not.
         trees_rescued: None,
+        // Read from what is gone by now, so also the caller's to fill in.
         unfinished: None,
+    })
+}
+
+/// The interrupted operation whose branch is not back where it started. Must be
+/// read before [`clean`] removes what says so.
+pub(super) fn unfinished(repo: &Git2Repo) -> Option<UnfinishedOperation> {
+    let Ok(doc) = load_doc(repo) else {
+        return unfinished_by_pin(repo);
+    };
+    // A conflict's own starting point is the fold's temporary commit.
+    let before_fold = doc.worktree_source.as_ref().map(|f| f.tip_before.clone());
+    let record = interrupted_in(doc)?;
+    // The history is written by then; only the working tree is unsettled.
+    if matches!(&record, InProgress::Conflict(state) if state.is_carry_conflict()) {
+        return None;
+    }
+    let original_tip = before_fold.unwrap_or_else(|| record.original_branch_oid().clone());
+    let branch = match record.branch_refname() {
+        "" => "HEAD",
+        branch => branch,
+    };
+    (!repo.is_branch_at(branch, &original_tip)).then(|| UnfinishedOperation {
+        operation: record.operation(),
+        branch: branch.trim_start_matches("refs/heads/").to_string(),
+        original_tip,
+    })
+}
+
+/// [`unfinished`] for a journal that cannot be read: the in-progress pin still
+/// names the commit, but nothing says which operation or branch it was.
+fn unfinished_by_pin(repo: &Git2Repo) -> Option<UnfinishedOperation> {
+    let original_tip = Oid::from(repo.inner.refname_to_id(&orig_ref(repo)).ok()?);
+    (!repo.is_branch_at("HEAD", &original_tip)).then(|| UnfinishedOperation {
+        operation: "operation".to_string(),
+        branch: "the branch".to_string(),
+        original_tip,
     })
 }
 

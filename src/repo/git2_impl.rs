@@ -365,8 +365,11 @@ impl RepoWrite for Git2Repo {
             Err(_) => Some(journal::rescue_pinned_trees(self).context(still_pinned)?),
         };
 
+        let unfinished = journal::unfinished(self);
+
         Ok(super::JournalCleanSummary {
             trees_rescued,
+            unfinished,
             ..journal::clean(self)?
         })
     }
