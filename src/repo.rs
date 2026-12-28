@@ -381,8 +381,7 @@ impl std::fmt::Display for InterruptedElsewhere {
         let Self { operation, branch } = self;
         write!(
             f,
-            "Interrupted {operation} waiting on {branch}: switch there and run gt, \
-             or discard it with `gt --clean-journal`"
+            "Interrupted {operation} waiting on {branch}: switch there and run gt to recover it"
         )
     }
 }

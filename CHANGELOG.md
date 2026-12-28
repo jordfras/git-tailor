@@ -26,8 +26,7 @@ The format is based on
 - An operation interrupted on one branch is no longer recovered from another.
   Starting `gt` there switched back to the branch of an interrupted edit and
   overwrote uncommitted changes. `gt` now says which branch is waiting, and
-  starts no other operation until it is recovered or discarded with
-  `gt --clean-journal`
+  starts no other operation until it is recovered
 - Recovering an interrupted edit stashes uncommitted changes instead of
   discarding them, or, with `--no-stash`, refuses while there are any. No other
   operation starts until the edit is recovered, as it would replace the record of
