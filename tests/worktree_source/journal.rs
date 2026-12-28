@@ -589,12 +589,21 @@ fn redo_refuses_once_the_index_has_moved_on() {
 
 /// The record kinds on the recorded undo stack, oldest first.
 fn undo_kinds(test: &common::TestRepo) -> Vec<String> {
+    undo_field(test, "kind")
+}
+
+/// The labels on the recorded undo stack, oldest first.
+fn undo_labels(test: &common::TestRepo) -> Vec<String> {
+    undo_field(test, "label")
+}
+
+fn undo_field(test: &common::TestRepo, field: &str) -> Vec<String> {
     journal_doc(test)["undo"]
         .as_array()
         .map(|records| {
             records
                 .iter()
-                .map(|r| r["kind"].as_str().unwrap_or_default().to_string())
+                .map(|r| r[field].as_str().unwrap_or_default().to_string())
                 .collect()
         })
         .unwrap_or_default()
@@ -607,19 +616,6 @@ fn journal_doc(test: &common::TestRepo) -> serde_json::Value {
         Ok(raw) => serde_json::from_str(&raw).unwrap(),
         Err(_) => serde_json::Value::Null,
     }
-}
-
-/// The labels on the recorded undo stack, oldest first.
-fn undo_labels(test: &common::TestRepo) -> Vec<String> {
-    journal_doc(test)["undo"]
-        .as_array()
-        .map(|records| {
-            records
-                .iter()
-                .map(|r| r["label"].as_str().unwrap_or_default().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// The index tree currently staged.
