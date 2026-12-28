@@ -490,14 +490,64 @@ fn undo_stops_where_the_history_of_another_branch_begins() {
     assert_eq!(Oid::from(head_oid(&test)), tip);
 }
 
-/// As 4.0.0 wrote it.
-#[test]
-fn undo_history_that_does_not_name_its_branch_still_works() {
-    let test = on_main_after_a_drop_on_feature();
+/// Take the branch out of the journal, which 4.0.0 did not write.
+fn forget_undo_branch(test: &common::TestRepo) {
     let path = test.repo.path().join("git-tailor/journal.json");
     let mut journal: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     journal.as_object_mut().unwrap().remove("undo_branch");
     std::fs::write(&path, journal.to_string()).unwrap();
+}
+
+#[test]
+fn undo_history_that_does_not_name_its_branch_still_works() {
+    let test = on_main_after_a_drop_on_feature();
+    forget_undo_branch(&test);
     expect_done(test.git_repo().undo().unwrap());
+}
+
+/// Nothing says which branch the older entry belongs to, so it must not pass
+/// for this one's.
+#[test]
+fn a_new_operation_does_not_adopt_history_that_names_no_branch() {
+    let test = on_main_after_a_drop_on_feature();
+    forget_undo_branch(&test);
+    let tip = Oid::from(head_oid(&test));
+    let mut git_repo = test.git_repo();
+    assert_rebase_complete!(git_repo.drop_commit(&tip, &tip).unwrap());
+    expect_done(git_repo.undo().unwrap());
+    assert!(matches!(git_repo.undo().unwrap(), UndoOutcome::Empty));
+}
+
+#[test]
+fn undo_survives_renaming_the_branch() {
+    let test = on_main_after_a_drop_on_feature();
+    test.repo.set_head("refs/heads/feature").unwrap();
+    for (from, to) in [("feature", "renamed"), ("renamed", "again")] {
+        test.repo
+            .find_branch(from, git2::BranchType::Local)
+            .unwrap()
+            .rename(to, false)
+            .unwrap();
+    }
+    let mut git_repo = test.git_repo();
+    git_repo.prune_stale_journal().unwrap();
+    expect_done(git_repo.undo().unwrap());
+}
+
+/// As after merging it, which must not look like `main` being its new name.
+#[test]
+fn undo_leaves_another_branch_alone_once_its_own_is_deleted() {
+    let test = on_main_after_a_drop_on_feature();
+    test.repo
+        .find_branch("feature", git2::BranchType::Local)
+        .unwrap()
+        .delete()
+        .unwrap();
+    let tip = head_oid(&test);
+    assert!(matches!(
+        test.git_repo().undo().unwrap(),
+        UndoOutcome::Stale
+    ));
+    assert_eq!(head_oid(&test), tip);
 }
