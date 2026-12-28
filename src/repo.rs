@@ -869,7 +869,10 @@ pub trait RepoWrite {
     /// Abort (or crash-recover) an in-progress edit: restore the branch to its
     /// original tip and check it out, using the branch name and original tip
     /// recorded in the in-progress journal. A no-op when no edit is in progress.
-    fn abort_edit(&mut self) -> Result<()>;
+    ///
+    /// Uncommitted changes are stashed, and the stash returned, or refuse the
+    /// abort when auto-stash is off.
+    fn abort_edit(&mut self) -> Result<Option<Oid>>;
 
     /// Resume a conflicted rebase after the user has resolved conflicts.
     ///

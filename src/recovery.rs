@@ -100,11 +100,14 @@ pub(crate) fn check_journal_recovery(git_repo: &mut impl GitRepo, app: &mut AppS
                 // A crashed Edit: the shell session cannot be resumed and the
                 // branch may be anywhere the user left it, so the only safe action
                 // is to restore the branch to its original tip. In-shell commits
-                // remain reachable via the reflog and the pinned `orig` ref;
-                // uncommitted in-shell changes are discarded by the restoring
-                // checkout.
+                // remain reachable via the reflog and the pinned `orig` ref.
                 match git_repo.abort_edit() {
-                    Ok(()) => app.set_error_message(
+                    Ok(Some(stash)) => app.set_error_message(format!(
+                        "Recovered an interrupted Edit — restored the branch; its \
+                         uncommitted changes are in stash {}",
+                        stash.short()
+                    )),
+                    Ok(None) => app.set_error_message(
                         "Recovered an interrupted Edit — restored the branch \
                          (in-shell commits remain in the reflog)",
                     ),
@@ -648,6 +651,19 @@ mod tests {
                  (in-shell commits remain in the reflog)"
             )
         );
+    }
+
+    #[test]
+    fn an_interrupted_edit_says_where_its_uncommitted_changes_went() {
+        let mut repo = MockRepo {
+            journal: Some(InProgress::Edit(EditInProgress::default())),
+            abort_edit_stash: Some(Oid::from("5".repeat(40))),
+            ..Default::default()
+        };
+        let app = recover(&mut repo);
+
+        let message = app.status.message.as_deref().unwrap_or_default();
+        assert!(message.contains("in stash 5555555"), "{message}");
     }
 
     /// If the abort itself fails (e.g. refused by an untracked-file collision),

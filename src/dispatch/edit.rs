@@ -89,7 +89,8 @@ pub(crate) fn handle_shell_launch_failure(
     shell_error: anyhow::Error,
 ) -> LoopAction {
     match git_repo.abort_edit() {
-        Ok(()) => crate::dispatch::settle_autostash_after_failure(
+        // Nothing had been edited yet, so there was nothing to stash.
+        Ok(_) => crate::dispatch::settle_autostash_after_failure(
             git_repo,
             app,
             "Edit",

@@ -169,6 +169,20 @@ impl Git2Repo {
         Ok(self.parked_row(lifted)?.is_some())
     }
 
+    /// Stash what an abandoned edit left uncommitted. No record names it, as it
+    /// is the user's to put back: it was made on commits that are going away.
+    pub(super) fn stash_abandoned_edit(&mut self) -> Result<Option<Oid>> {
+        if !self.is_worktree_dirty()? {
+            return Ok(None);
+        }
+        if !self.autostash {
+            self.check_no_dirty_state()?;
+        }
+        self.take_stash("git-tailor: uncommitted changes from an interrupted edit")
+            .context("could not stash the uncommitted changes")
+            .map(Some)
+    }
+
     /// Stash everything uncommitted under `message` and report where it went.
     ///
     /// The mechanics only — the caller has already established there is

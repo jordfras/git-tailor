@@ -264,7 +264,7 @@ impl RepoWrite for Git2Repo {
         Ok(outcome)
     }
 
-    fn abort_edit(&mut self) -> Result<()> {
+    fn abort_edit(&mut self) -> Result<Option<Oid>> {
         edit_op::abort_edit(self)
     }
 

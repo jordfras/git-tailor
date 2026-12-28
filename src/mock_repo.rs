@@ -116,6 +116,8 @@ pub(crate) struct MockRepo {
     pub(crate) clear_journal_calls: std::cell::Cell<usize>,
     /// Whether `abort_edit` succeeds.
     pub(crate) abort_edit_ok: bool,
+    /// The stash `abort_edit` reports having made.
+    pub(crate) abort_edit_stash: Option<Oid>,
     /// What `squash_try_combine` answers: no conflict, a conflict, or an error.
     pub(crate) squash_probe: SquashProbe,
     /// The message `squash_try_combine` was last given, so a test can check what
@@ -230,6 +232,7 @@ impl Default for MockRepo {
             journal_upgrade_interrupted: None,
             clear_journal_calls: std::cell::Cell::new(0),
             abort_edit_ok: true,
+            abort_edit_stash: None,
             squash_probe: SquashProbe::default(),
             squash_probe_message: std::cell::RefCell::new(None),
         }
@@ -408,9 +411,9 @@ impl RepoWrite for MockRepo {
     fn finish_edit(&mut self, _: &Oid) -> anyhow::Result<git_tailor::repo::EditOutcome> {
         unimplemented!()
     }
-    fn abort_edit(&mut self) -> anyhow::Result<()> {
+    fn abort_edit(&mut self) -> anyhow::Result<Option<Oid>> {
         if self.abort_edit_ok {
-            Ok(())
+            Ok(self.abort_edit_stash.clone())
         } else {
             Err(anyhow::anyhow!("abort edit failed"))
         }
