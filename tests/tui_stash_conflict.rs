@@ -70,7 +70,7 @@ fn test_stash_conflict_dialog_narrow_terminal() {
 }
 
 #[test]
-fn test_stash_conflict_dialog_asks_about_files_without_markers() {
+fn test_stash_conflict_dialog_asks_only_once_no_markers_are_left() {
     let mut harness = TuiTestHarness::typical();
     let mut app = make_app_in_stash_conflict(vec!["src/main.rs", "logo.png"], true);
     app.undecided_files = Some(vec![UndecidedConflict {

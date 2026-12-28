@@ -277,6 +277,10 @@ pub struct ConflictState {
     /// journal readable and lets a journal written before this load unchanged.
     #[serde(with = "crate::domain::path_list")]
     pub conflicting_files: Vec<PathBuf>,
+    /// The files that conflicted too but are staged by now. The user may still
+    /// change them while others are left, so they are staged again at the end.
+    #[serde(with = "crate::domain::path_list")]
+    pub settled_files: Vec<PathBuf>,
     /// True when `rebase_continue` was called but the index still had
     /// unresolved entries. The dialog uses this to show a warning to the user.
     pub still_unresolved: bool,
@@ -1154,8 +1158,11 @@ impl<T: RepoRead + RepoWrite> GitRepo for T {}
 impl ConflictState {
     /// This conflict with only `left` still to resolve.
     pub fn with_files_left(self, left: Vec<PathBuf>, still_unresolved: bool) -> Self {
+        let mut settled_files = self.files_to_stage();
+        settled_files.retain(|file| !left.contains(file));
         ConflictState {
             conflicting_files: left,
+            settled_files,
             still_unresolved,
             ..self
         }
@@ -1163,7 +1170,7 @@ impl ConflictState {
 
     /// The files to stage as they are on disk before continuing, if resolved.
     pub fn files_to_stage(&self) -> Vec<PathBuf> {
-        self.conflicting_files.clone()
+        [&self.conflicting_files[..], &self.settled_files].concat()
     }
 
     /// Whether this conflict arose from a squash-time tree conflict

@@ -94,18 +94,18 @@ pub(crate) fn refuse_resume(
     }
 }
 
-/// Keep the files without markers as they are, if the dialog was asking about
-/// them. It asks once the user has tried to continue (`still_unresolved`).
-fn keep_confirmed_files(git_repo: &mut impl GitRepo, app: &mut AppState, still_unresolved: bool) {
-    if !still_unresolved {
+/// Keep the files without markers as they are, if that is what the dialog over
+/// `files` was asking.
+fn keep_confirmed_files(
+    git_repo: &mut impl GitRepo,
+    app: &mut AppState,
+    still_unresolved: bool,
+    files: &[std::path::PathBuf],
+) {
+    if !app.asks_to_keep_undecided(still_unresolved, files) {
         return;
     }
-    let confirmed: Vec<_> = std::mem::take(&mut app.undecided_files)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|file| file.path)
-        .collect();
-    if let Err(e) = git_repo.keep_undecided_conflicts(&confirmed) {
+    if let Err(e) = git_repo.keep_undecided_conflicts(files) {
         app.set_error_message(format!("Could not keep the files as they are: {e:#}"));
     }
 }
@@ -138,7 +138,12 @@ pub(crate) fn handle_rebase_continue(
     let Some(state) = refuse_resume(git_repo, app, state) else {
         return Ok(LoopAction::Continue);
     };
-    keep_confirmed_files(git_repo, app, state.still_unresolved);
+    keep_confirmed_files(
+        git_repo,
+        app,
+        state.still_unresolved,
+        &state.conflicting_files,
+    );
     let is_autofixup = state.autofixup_context.is_some();
     let _ = git_repo.auto_stage_resolved_conflicts(&state.files_to_stage());
     if let Resume::Squash(ref ctx) = state.resume {
@@ -379,11 +384,15 @@ pub(crate) fn handle_autostash_continue(
     git_repo: &mut impl GitRepo,
     app: &mut AppState,
 ) -> Result<LoopAction> {
-    let (operation_label, still_unresolved) = match &app.mode {
-        AppMode::StashConflict(s) => (s.operation_label.clone(), s.still_unresolved),
-        _ => (String::new(), false),
+    let StashConflictState {
+        operation_label,
+        conflicting_files,
+        still_unresolved,
+    } = match &app.mode {
+        AppMode::StashConflict(state) => state.as_ref().clone(),
+        _ => StashConflictState::default(),
     };
-    keep_confirmed_files(git_repo, app, still_unresolved);
+    keep_confirmed_files(git_repo, app, still_unresolved, &conflicting_files);
     match git_repo.autostash_conflict_continue() {
         Ok(AutostashContinue::Resolved) => {
             app.mode = AppMode::CommitList;

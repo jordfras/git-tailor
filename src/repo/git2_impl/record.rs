@@ -268,6 +268,7 @@ impl Git2Repo {
                     new_tip_oid: tip_after.clone(),
                     conflicting_commit_oid: tip_after,
                     conflicting_files: files,
+                    settled_files: Vec::new(),
                     still_unresolved: false,
                     resume: crate::repo::Resume::CarryRow(snapshot.clone()),
                     autofixup_context: None,

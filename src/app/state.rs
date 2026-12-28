@@ -577,6 +577,21 @@ impl AppState {
         }
     }
 
+    /// Whether the conflict dialog over `files` asks to keep the ones without
+    /// markers: once continuing was tried and nothing else is left to resolve.
+    pub fn asks_to_keep_undecided(
+        &self,
+        still_unresolved: bool,
+        files: &[std::path::PathBuf],
+    ) -> bool {
+        let undecided = self.undecided_files.as_deref().unwrap_or_default();
+        still_unresolved
+            && !undecided.is_empty()
+            && files
+                .iter()
+                .all(|path| undecided.iter().any(|file| file.path == *path))
+    }
+
     fn enter_dialog(&mut self, mode: AppMode) {
         // Wiped on every dialog entry, including the re-entry after a failed
         // resume — which sets it again on the line after.

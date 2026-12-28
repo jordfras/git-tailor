@@ -299,7 +299,8 @@ pub fn render_conflict_dialog(
     }
 
     dialog = dialog.blank();
-    if conflict.still_unresolved && !undecided.is_empty() {
+    let asks_to_keep = app.asks_to_keep_undecided(conflict.still_unresolved, conflict.files);
+    if asks_to_keep {
         dialog = dialog
             .wrapped_styled_bold(
                 " ! Not decided yet: change or delete the files explained above, or \
@@ -309,7 +310,7 @@ pub fn render_conflict_dialog(
             )
             .blank();
     }
-    if conflict.still_unresolved && conflict.files.len() > undecided.len() {
+    if conflict.still_unresolved && !asks_to_keep {
         dialog = dialog
             .wrapped_styled_bold(
                 " ! Still unresolved — fix all conflicts above before continuing",
