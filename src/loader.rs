@@ -16,7 +16,7 @@
 // progress display, and matrix confirmation.
 
 use anyhow::{Context, Result};
-use git_tailor::repo::RepoRead;
+use git_tailor::repo::{RepoRead, RepoWrite};
 use git_tailor::{
     CommitDiff, CommitInfo, Oid, VirtualOid,
     app::{AppMode, AppState, LoadingEscape, is_force_quit},
@@ -61,14 +61,15 @@ pub fn load_initial_commits(
         .filter(|c| c.oid != VirtualOid::Real(reference_oid.clone()))
         .collect();
     if commits.is_empty() {
-        eprintln!(
-            "No commits to display: HEAD is at the merge-base with '{}'",
-            base
-        );
-        eprintln!("The current branch has no commits beyond the common ancestor.");
+        print_no_commits_beyond(&base);
         return Ok(None);
     }
     Ok(Some((commits, reference_oid, false)))
+}
+
+pub fn print_no_commits_beyond(base: &str) {
+    eprintln!("No commits to display: HEAD is at the merge-base with '{base}'");
+    eprintln!("The current branch has no commits beyond the common ancestor.");
 }
 
 /// The range the TUI loads, from [`resolve_oid_bounds`].
@@ -78,21 +79,23 @@ pub struct OidBounds {
     pub include_reference_oid: bool,
     /// What to tell the user when the base is a fallback: which one, and why.
     pub fallback_note: Option<String>,
+    /// The base, when the branch has no commits of its own.
+    pub no_commits_beyond: Option<String>,
 }
 
-/// Resolve the OID bounds for the TUI loading path (fast: no commit listing),
-/// or `Ok(None)` when there are definitely no commits to display.
-pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<Option<OidBounds>> {
+/// Resolve the OID bounds for the TUI loading path (fast: no commit listing).
+pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<OidBounds> {
     let head_oid = git_repo.head_oid()?;
 
     if cli.all {
         let root_oid = git_repo.root_commit_oid()?;
-        return Ok(Some(OidBounds {
+        return Ok(OidBounds {
             head_oid,
             reference_oid: root_oid,
             include_reference_oid: true,
             fallback_note: None,
-        }));
+            no_commits_beyond: None,
+        });
     }
     let Base {
         name: base,
@@ -101,25 +104,18 @@ pub fn resolve_oid_bounds(git_repo: &impl RepoRead, cli: &Cli) -> Result<Option<
     } = resolve_base_branch(git_repo, cli)?;
     let reference_oid = git_repo.find_reference_point(&reference)?;
 
-    // Fast empty-branch check: if HEAD equals the merge-base, no branch commits exist.
-    if head_oid == reference_oid {
-        if let Some(note) = fallback_note {
-            eprintln!("{note}");
-        }
-        eprintln!(
-            "No commits to display: HEAD is at the merge-base with '{}'",
-            base
-        );
-        eprintln!("The current branch has no commits beyond the common ancestor.");
-        return Ok(None);
-    }
-
-    Ok(Some(OidBounds {
+    Ok(OidBounds {
+        no_commits_beyond: (head_oid == reference_oid).then_some(base),
         head_oid,
         reference_oid,
         include_reference_oid: false,
         fallback_note,
-    }))
+    })
+}
+
+/// Whether the TUI would have nothing to offer.
+pub fn has_nothing_to_show(_git_repo: &mut impl RepoWrite, bounds: &OidBounds) -> Result<bool> {
+    Ok(bounds.no_commits_beyond.is_some())
 }
 
 /// The base to list commits from.
@@ -639,9 +635,7 @@ mod tests {
         let (dir, branch_tip) = branch_and_tag_named_master();
         let git_repo = git_tailor::repo::Git2Repo::open(dir.path().to_path_buf()).unwrap();
 
-        let bounds = resolve_oid_bounds(&git_repo, &Cli::parse_from(["gt"]))
-            .unwrap()
-            .expect("the feature commits");
+        let bounds = resolve_oid_bounds(&git_repo, &Cli::parse_from(["gt"])).unwrap();
 
         assert_eq!(bounds.reference_oid, Oid::from(branch_tip));
     }

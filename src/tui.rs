@@ -27,7 +27,10 @@ use crate::dispatch::{
 };
 #[cfg(unix)]
 use crate::external_tool::with_tui_suspended;
-use crate::loader::{OidBounds, load_with_progress, reload, resolve_oid_bounds};
+use crate::loader::{
+    OidBounds, has_nothing_to_show, load_with_progress, print_no_commits_beyond, reload,
+    resolve_oid_bounds,
+};
 use crate::recovery::{check_journal_recovery, journal_refusal};
 use crate::terminal_guard::{TerminalGuard, setup_terminal};
 use crate::update_check::UpdatePoller;
@@ -57,9 +60,16 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     // Bounds first, which is fast, so the TUI starts immediately.
-    let Some(bounds) = resolve_oid_bounds(&git_repo, cli)? else {
+    let bounds = resolve_oid_bounds(&git_repo, cli)?;
+    if let Some(base) = &bounds.no_commits_beyond
+        && has_nothing_to_show(&mut git_repo, &bounds)?
+    {
+        if let Some(note) = bounds.fallback_note {
+            eprintln!("{note}");
+        }
+        print_no_commits_beyond(base);
         return Ok(());
-    };
+    }
 
     let colors = cli.resolve_palette()?;
     let mut tui = Tui::start(git_repo, initial_state(cli, colors, &bounds))?;
