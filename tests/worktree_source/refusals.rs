@@ -17,7 +17,17 @@
 use super::{mixed_state, row_paths, workdir};
 use crate::common;
 use crate::common::prelude::*;
-use git_tailor::repo::WorktreeSource;
+use git_tailor::repo::{LiftedRow, WorktreeSource};
+
+/// Start a fold of `source` as with `--no-stash`.
+fn lift_with_no_stash(
+    test: &common::TestRepo,
+    source: WorktreeSource,
+) -> anyhow::Result<Option<LiftedRow>> {
+    let mut git_repo = test.git_repo();
+    git_repo.set_autostash(false);
+    common::lift_at_head(&mut git_repo, source)
+}
 
 /// The fold's lift acts on the tip the list was loaded from. A commit made since,
 /// in another terminal, is refused before anything is lifted.
@@ -97,10 +107,8 @@ fn with_no_stash_a_fold_that_takes_the_other_row_along_runs() {
     test.stage_file("a.txt");
     test.write_file("a.txt", "a1\n");
     test.write_file("b.txt", "b2\n");
-    let mut git_repo = test.git_repo();
-    git_repo.set_autostash(false);
 
-    let lifted = common::lift_at_head(&mut git_repo, WorktreeSource::Unstaged).unwrap();
+    let lifted = lift_with_no_stash(&test, WorktreeSource::Unstaged).unwrap();
 
     assert!(lifted.is_some(), "the unstaged row has changes to fold in");
 }
@@ -134,10 +142,8 @@ fn with_no_stash_a_staged_gitlink_does_not_block_a_fold() {
     let pointer = test.commit_file("b.txt", "b1\n", "second");
     test.stage_gitlink("sub", pointer);
     test.write_file("a.txt", "a2\n");
-    let mut git_repo = test.git_repo();
-    git_repo.set_autostash(false);
 
-    let lifted = common::lift_at_head(&mut git_repo, WorktreeSource::Unstaged).unwrap();
+    let lifted = lift_with_no_stash(&test, WorktreeSource::Unstaged).unwrap();
 
     assert!(lifted.is_some(), "the unstaged row has changes to fold in");
 }
