@@ -19,7 +19,9 @@ use anyhow::Result;
 
 use super::{Git2Repo, journal};
 use crate::Oid;
-use crate::repo::{InProgress, Interrupted, LeftBranch, Standing, UnfinishedOperation};
+use crate::repo::{
+    InProgress, Interrupted, LeftBranch, Standing, UnfinishedOperation, short_branch,
+};
 
 /// See [`crate::repo::RepoRead::interrupted`].
 pub(super) fn interrupted(repo: &Git2Repo) -> Result<Option<Interrupted>> {
@@ -49,52 +51,79 @@ fn standing(repo: &Git2Repo, record: &InProgress) -> Result<Standing> {
     })
 }
 
-/// Whether `branch` is at `tip`. An empty name, in a record from before it was
-/// tracked, stands for whatever is checked out.
 fn is_branch_at(repo: &Git2Repo, branch: &str, tip: &Oid) -> bool {
-    let branch = if branch.is_empty() { "HEAD" } else { branch };
-    repo.inner
-        .refname_to_id(branch)
-        .is_ok_and(|at| Oid::from(at) == *tip)
+    tip_of(repo, branch).is_some_and(|at| Oid::from(at) == *tip)
 }
 
-/// The interrupted operation whose branch is not back where it started. Must be
-/// read before [`journal::clean`] removes what says so.
+/// Where `branch` is. An empty name, in a record from before it was tracked,
+/// stands for whatever is checked out.
+fn tip_of(repo: &Git2Repo, branch: &str) -> Option<git2::Oid> {
+    let branch = if branch.is_empty() { "HEAD" } else { branch };
+    repo.inner.refname_to_id(branch).ok()
+}
+
+/// The interrupted operation whose commits are not all back on its branch. Must
+/// be read before [`journal::clean`] removes what says so.
 pub(super) fn unfinished(repo: &Git2Repo) -> Option<UnfinishedOperation> {
     let Ok(record) = journal::interrupted(repo) else {
         return unfinished_by_pin(repo);
     };
     let record = record?;
-    // A conflict's own starting point is the fold's temporary commit.
-    let before_fold = journal::worktree_source(repo)
-        .ok()
-        .flatten()
-        .map(|fold| fold.tip_before);
     // The history is written by then; only the working tree is unsettled.
     if matches!(&record, InProgress::Conflict(state) if state.is_carry_conflict()) {
         return None;
     }
-    let original_tip = before_fold.unwrap_or_else(|| record.original_branch_oid().clone());
-    let branch = match record.branch_refname() {
-        "" => "HEAD",
-        branch => branch,
+    let original_tip = original_tip(repo, &record);
+    let branch = record.branch_refname();
+    let left = match tip_of(repo, branch) {
+        None => LeftBranch::Deleted,
+        // A fold's temporary commit is on top of the original tip.
+        Some(tip) if is_fold_at(&record, tip) => LeftBranch::PartWay,
+        Some(tip) if contains(repo, tip, &original_tip) => return None,
+        Some(_) if standing(repo, &record).ok()? == Standing::Outdated => LeftBranch::Moved,
+        Some(_) => LeftBranch::PartWay,
     };
-    (!is_branch_at(repo, branch, &original_tip)).then(|| UnfinishedOperation {
+    Some(UnfinishedOperation {
         operation: record.operation(),
-        branch: branch.trim_start_matches("refs/heads/").to_string(),
+        branch: match short_branch(branch) {
+            "" => "the branch".to_string(),
+            name => name.to_string(),
+        },
         original_tip,
-        left: LeftBranch::PartWay,
+        left,
     })
 }
 
+fn is_fold_at(record: &InProgress, tip: git2::Oid) -> bool {
+    matches!(record, InProgress::WorktreeSquash(fold) if fold.temp_oid == Oid::from(tip))
+}
+
+/// Where the branch was before the operation. An operation that folds a
+/// working-tree row starts from the row's temporary commit, which is not the
+/// user's. A fold recorded by an earlier one is no part of it.
+fn original_tip(repo: &Git2Repo, record: &InProgress) -> Oid {
+    let started_from = record.original_branch_oid();
+    match journal::worktree_source(repo) {
+        Ok(Some(fold)) if fold.temp_oid == *started_from => fold.tip_before,
+        _ => started_from.clone(),
+    }
+}
+
 /// [`unfinished`] for a journal that cannot be read: the in-progress pin still
-/// names the commit, but nothing says which operation or branch it was.
+/// names the commit, but nothing says which operation or branch it was, or
+/// whether the branch has moved since.
 fn unfinished_by_pin(repo: &Git2Repo) -> Option<UnfinishedOperation> {
     let original_tip = journal::pinned_original_tip(repo)?;
-    (!is_branch_at(repo, "HEAD", &original_tip)).then(|| UnfinishedOperation {
+    let head = tip_of(repo, "HEAD")?;
+    (!contains(repo, head, &original_tip)).then(|| UnfinishedOperation {
         operation: "operation".to_string(),
         branch: "the branch".to_string(),
         original_tip,
-        left: LeftBranch::PartWay,
+        left: LeftBranch::Moved,
     })
+}
+
+fn contains(repo: &Git2Repo, tip: git2::Oid, commit: &Oid) -> bool {
+    let commit = git2::Oid::from(commit);
+    tip == commit || repo.inner.graph_descendant_of(tip, commit).unwrap_or(false)
 }

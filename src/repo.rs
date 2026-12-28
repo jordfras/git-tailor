@@ -442,7 +442,7 @@ impl Interrupted {
 }
 
 /// `refname` as the user knows it.
-fn short_branch(refname: &str) -> &str {
+pub(crate) fn short_branch(refname: &str) -> &str {
     refname.strip_prefix("refs/heads/").unwrap_or(refname)
 }
 

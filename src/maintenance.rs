@@ -17,7 +17,7 @@
 //! `--drop-rescued`.
 
 use anyhow::Result;
-use git_tailor::repo::{RepoWrite, UnfinishedOperation};
+use git_tailor::repo::{LeftBranch, RepoWrite, UnfinishedOperation};
 
 use crate::cli::Cli;
 use crate::{open_repo, session_lock};
@@ -71,14 +71,26 @@ fn way_back(unfinished: &UnfinishedOperation) -> String {
         operation,
         branch,
         original_tip,
-        ..
+        left,
     } = unfinished;
-    format!(
-        "Discarded an interrupted {operation}, which left {branch} part-way rewritten: \
-         commits may be missing from it. To go back to where it was, check out {branch} \
-         and run this, which also discards uncommitted changes:\n    \
-         git reset --hard {original_tip}"
-    )
+    match left {
+        LeftBranch::PartWay => format!(
+            "Discarded an interrupted {operation}, which left {branch} part-way rewritten: \
+             commits may be missing from it. To go back to where it was, check out \
+             {branch} and run this, which also discards uncommitted changes:\n    \
+             git reset --hard {original_tip}"
+        ),
+        LeftBranch::Moved => format!(
+            "Discarded an interrupted {operation}. Commits may be missing from {branch}, \
+             which may also have new ones since. Compare it with where it was before:\n    \
+             git log {original_tip}"
+        ),
+        LeftBranch::Deleted => format!(
+            "Discarded an interrupted {operation} on {branch}, which no longer exists. \
+             To bring it back as it was before:\n    \
+             git branch {branch} {original_tip}"
+        ),
+    }
 }
 
 /// Show every rescued working tree (`--list-rescued`) and return.
