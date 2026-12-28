@@ -78,7 +78,7 @@ pub fn run(cli: &Cli) -> Result<()> {
     // Recovery may have moved the branch.
     let bounds = resolve_oid_bounds(&git_repo, cli)?;
     let mut tui = Tui::start(git_repo, app)?;
-    if !tui.load(&bounds, cli.full)? {
+    if !tui.load(&bounds)? {
         return tui.shutdown();
     }
     // What recovery had to say matters more.
@@ -155,7 +155,7 @@ impl Tui {
 
     /// Load the commits in `bounds` behind a progress screen, under the dialog
     /// recovery may have opened. False when the user canceled it.
-    fn load(&mut self, bounds: &OidBounds, full: bool) -> Result<bool> {
+    fn load(&mut self, bounds: &OidBounds) -> Result<bool> {
         self.app.reference_oid = bounds.reference_oid.clone();
         self.app.include_reference_oid = bounds.include_reference_oid;
         let opened = self.app.mode.clone();
@@ -164,9 +164,6 @@ impl Tui {
             &mut self.terminal_guard,
             &mut self.app,
             &bounds.head_oid,
-            &bounds.reference_oid,
-            bounds.include_reference_oid,
-            full,
         )?;
         if loaded {
             self.app.mode = opened;
