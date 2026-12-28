@@ -277,8 +277,22 @@ fn push_conflicting_files(
     dialog
 }
 
-/// Append the shared conflict-dialog tail to `dialog` — the list of conflicting
-/// files, the "still unresolved" warning, and the `Enter`/`m`/`e`/`Esc`
+/// Why continuing came back to the dialog, if it did.
+fn unresolved_warning(app: &AppState, conflict: &ConflictView<'_>) -> Option<&'static str> {
+    if app.asks_to_keep_undecided(conflict.still_unresolved, conflict.files) {
+        Some(
+            " ! Not decided yet: change or delete the files explained below, or \
+             press Enter again to keep them as they are",
+        )
+    } else if conflict.still_unresolved {
+        Some(" ! Still unresolved — fix all conflicts below before continuing")
+    } else {
+        None
+    }
+}
+
+/// Append the shared conflict-dialog tail to `dialog` — the "still unresolved"
+/// warning, the list of conflicting files, and the `Enter`/`m`/`e`/`Esc`
 /// instructions — then render it under `title`.
 ///
 /// Shared by the rebase-conflict and auto-stash-conflict dialogs so the two look
@@ -294,31 +308,16 @@ pub fn render_conflict_dialog(
 ) {
     let iw = inner_width(preferred_width, frame.area().width);
     let undecided = app.undecided_files.as_deref().unwrap_or_default();
+    // Above the files, which may push whatever follows them off the screen.
+    if let Some(warning) = unresolved_warning(app, &conflict) {
+        dialog = dialog
+            .blank()
+            .wrapped_styled_bold(warning, iw, TextRole::Danger);
+    }
     if !conflict.files.is_empty() && !conflict.resume_failed {
         dialog = push_conflicting_files(dialog, &conflict, undecided, iw);
     }
-
     dialog = dialog.blank();
-    let asks_to_keep = app.asks_to_keep_undecided(conflict.still_unresolved, conflict.files);
-    if asks_to_keep {
-        dialog = dialog
-            .wrapped_styled_bold(
-                " ! Not decided yet: change or delete the files explained above, or \
-                 press Enter again to keep them as they are",
-                iw,
-                TextRole::Danger,
-            )
-            .blank();
-    }
-    if conflict.still_unresolved && !asks_to_keep {
-        dialog = dialog
-            .wrapped_styled_bold(
-                " ! Still unresolved — fix all conflicts above before continuing",
-                iw,
-                TextRole::Danger,
-            )
-            .blank();
-    }
     // A failed resume got past the markers — `read_conflicting_files` was empty,
     // which is why it tried to finish at all — so a merge tool or editor would
     // open over nothing. What is left is retrying once whatever blocked it is

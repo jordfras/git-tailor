@@ -400,12 +400,11 @@ pub(crate) fn handle_autostash_continue(
             Ok(LoopAction::ReloadPreserving)
         }
         Ok(AutostashContinue::StillUnresolved { files }) => {
-            app.mode = AppMode::StashConflict(Box::new(StashConflictState {
+            app.enter_stash_conflict(StashConflictState {
                 operation_label,
                 conflicting_files: files,
                 still_unresolved: true,
-            }));
-            app.undecided_files = None;
+            });
             Ok(LoopAction::Continue)
         }
         Err(e) => {
