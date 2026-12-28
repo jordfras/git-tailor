@@ -53,7 +53,7 @@ pub enum JournalStatus {
 }
 
 /// Summary of what [`GitRepo::clean_journal`] removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalCleanSummary {
     /// Number of `refs/git-tailor/*` refs deleted.
     pub refs_removed: usize,
@@ -66,6 +66,20 @@ pub struct JournalCleanSummary {
     /// a shape this version does not parse — counting the trees its pins still
     /// named that were kept instead. `None` when the record drove the rescue.
     pub trees_rescued: Option<usize>,
+    /// The interrupted operation discarded with the journal, when its branch
+    /// was not back on the commit it started from.
+    pub unfinished: Option<UnfinishedOperation>,
+}
+
+/// An operation whose record was discarded with its branch part-way rewritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnfinishedOperation {
+    /// What was interrupted, as in "interrupted drop".
+    pub operation: String,
+    /// The branch it is on, by its short name.
+    pub branch: String,
+    /// Where the branch was before it.
+    pub original_tip: Oid,
 }
 
 /// A working tree git-tailor kept when it had to discard the record naming it.

@@ -801,6 +801,7 @@ pub(super) fn clean(repo: &mut Git2Repo) -> Result<JournalCleanSummary> {
         rescue_refs_kept,
         // The caller knows whether the journal could be read; this does not.
         trees_rescued: None,
+        unfinished: None,
     })
 }
 

@@ -474,6 +474,7 @@ impl RepoWrite for MockRepo {
             journal_removed: false,
             rescue_refs_kept: 0,
             trees_rescued: None,
+            unfinished: None,
         })
     }
     fn rescued_trees(&self) -> anyhow::Result<Vec<git_tailor::repo::RescuedTree>> {

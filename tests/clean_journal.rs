@@ -19,6 +19,7 @@
 mod common;
 
 use common::prelude::*;
+use git_tailor::repo::{UnfinishedOperation, WorktreeSource};
 
 fn head_oid(test: &common::TestRepo) -> git2::Oid {
     test.repo.head().unwrap().target().unwrap()
@@ -472,4 +473,102 @@ fn clean_refuses_rather_than_sweeping_a_fold_it_could_not_rescue() {
             .is_ok(),
         "and the fold's working tree still reachable through them"
     );
+}
+
+fn unfinished(operation: &str, branch: &str, original_tip: git2::Oid) -> UnfinishedOperation {
+    UnfinishedOperation {
+        operation: operation.to_string(),
+        branch: branch.to_string(),
+        original_tip: Oid::from(original_tip),
+    }
+}
+
+/// `base`, `first` and `second` on `main`, each changing `a.txt`.
+fn three_commits() -> (common::TestRepo, [git2::Oid; 3]) {
+    let test = common::TestRepo::new();
+    let commits = ["base\n", "first\n", "second\n"].map(|v| test.commit_file("a.txt", v, v));
+    (test, commits)
+}
+
+/// The branch is left on the edited commit, without those above it.
+#[test]
+fn clean_says_where_the_branch_was_before_an_interrupted_edit() {
+    let (test, [_, first, second]) = three_commits();
+    let mut git_repo = test.git_repo();
+    git_repo
+        .begin_edit(&Oid::from(first), &Oid::from(second))
+        .unwrap();
+
+    let summary = git_repo.clean_journal().unwrap();
+
+    assert_eq!(summary.unfinished, Some(unfinished("edit", "main", second)));
+}
+
+/// Cleaned from another branch, which is neither the one to name nor to compare.
+#[test]
+fn clean_says_where_the_branch_was_before_an_interrupted_drop() {
+    let (test, [base, first, second]) = three_commits();
+    let mut git_repo = test.git_repo();
+    expect_rebase_conflict!(
+        git_repo
+            .drop_commit(&Oid::from(first), &Oid::from(second))
+            .unwrap()
+    );
+    test.repo
+        .reference("refs/heads/other", second, true, "elsewhere")
+        .unwrap();
+    test.repo.set_head("refs/heads/other").unwrap();
+
+    let summary = git_repo.clean_journal().unwrap();
+
+    assert_eq!(test.repo.refname_to_id("refs/heads/main").unwrap(), base);
+    assert_eq!(summary.unfinished, Some(unfinished("drop", "main", second)));
+}
+
+/// Not the temporary commit the conflict itself started from.
+#[test]
+fn clean_says_where_the_branch_was_before_an_interrupted_fold() {
+    let (test, [_, _, second]) = three_commits();
+    test.write_file("a.txt", "changed\n");
+    let mut git_repo = test.git_repo();
+    common::lift_at_head(&mut git_repo, WorktreeSource::Unstaged).unwrap();
+
+    let summary = git_repo.clean_journal().unwrap();
+
+    assert_eq!(
+        summary.unfinished,
+        Some(unfinished("squash of unstaged changes", "main", second))
+    );
+}
+
+#[test]
+fn clean_says_where_the_branch_was_when_the_journal_cannot_be_read() {
+    let (test, [_, first, second]) = three_commits();
+    let mut git_repo = test.git_repo();
+    git_repo
+        .begin_edit(&Oid::from(first), &Oid::from(second))
+        .unwrap();
+    std::fs::write(journal_path(&test), "not json").unwrap();
+
+    let summary = git_repo.clean_journal().unwrap();
+
+    assert_eq!(
+        summary.unfinished,
+        Some(unfinished("operation", "the branch", second))
+    );
+}
+
+/// `git reset --hard` back to it, say, before cleaning up.
+#[test]
+fn clean_has_nothing_to_say_about_a_branch_already_back() {
+    let (test, [_, first, second]) = three_commits();
+    let mut git_repo = test.git_repo();
+    git_repo
+        .begin_edit(&Oid::from(first), &Oid::from(second))
+        .unwrap();
+    test.repo
+        .reference("refs/heads/main", second, true, "back")
+        .unwrap();
+
+    assert_eq!(git_repo.clean_journal().unwrap().unfinished, None);
 }
