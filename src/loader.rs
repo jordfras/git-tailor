@@ -514,6 +514,7 @@ mod tests {
     use super::*;
     use crate::mock_repo::MockRepo;
     use git_tailor::app::CommitListState;
+    use git_tailor::repo::{Git2Repo, RebaseOutcome};
 
     fn resolve(repo: &MockRepo, args: &[&str]) -> Result<Base> {
         use clap::Parser;
@@ -627,13 +628,106 @@ mod tests {
         (dir, branch_tip)
     }
 
+    /// A repository on `feature`, where `f` was given each of `versions` in a
+    /// commit of its own on top of `main`.
+    fn branch_from_main(versions: &[&str]) -> (tempfile::TempDir, Git2Repo, Vec<Oid>) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "T").unwrap();
+        config.set_str("user.email", "t@example.com").unwrap();
+        let commit = |content: &str| {
+            std::fs::write(dir.path().join("f"), content).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new("f")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repo.head().ok().map(|head| head.peel_to_commit().unwrap());
+            let sig = repo.signature().unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                content,
+                &tree,
+                &parent.iter().collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        repo.set_head("refs/heads/main").unwrap();
+        let base = repo.find_commit(commit("base\n")).unwrap();
+        repo.branch("feature", &base, false).unwrap();
+        repo.set_head("refs/heads/feature").unwrap();
+        let oids = versions.iter().map(|v| Oid::from(commit(v))).collect();
+        let git_repo = Git2Repo::open(dir.path().to_path_buf()).unwrap();
+        (dir, git_repo, oids)
+    }
+
+    fn nothing_to_show(git_repo: &mut Git2Repo) -> bool {
+        use clap::Parser;
+        let bounds = resolve_oid_bounds(git_repo, &Cli::parse_from(["gt", "main"])).unwrap();
+        has_nothing_to_show(git_repo, &bounds).unwrap()
+    }
+
+    #[test]
+    fn a_clean_branch_without_commits_has_nothing_to_show() {
+        let (_dir, mut git_repo, _) = branch_from_main(&[]);
+        assert!(nothing_to_show(&mut git_repo));
+    }
+
+    #[test]
+    fn a_branch_with_commits_has_something_to_show() {
+        let (_dir, mut git_repo, _) = branch_from_main(&["one\n"]);
+        assert!(!nothing_to_show(&mut git_repo));
+    }
+
+    /// Dropping the first commit parks the branch on the merge-base while the
+    /// conflict waits, with the rest of its commits only in the journal.
+    #[test]
+    fn an_interrupted_operation_is_something_to_show() {
+        let (_dir, mut git_repo, oids) = branch_from_main(&["one\n", "two\n"]);
+        let outcome = git_repo.drop_commit(&oids[0], &oids[1]).unwrap();
+        assert!(matches!(outcome, RebaseOutcome::Conflict(_)));
+        assert!(!nothing_to_show(&mut git_repo));
+    }
+
+    #[test]
+    fn an_operation_to_undo_is_something_to_show() {
+        let (_dir, mut git_repo, oids) = branch_from_main(&["one\n"]);
+        git_repo.drop_commit(&oids[0], &oids[0]).unwrap();
+        assert!(!nothing_to_show(&mut git_repo));
+    }
+
+    #[test]
+    fn uncommitted_changes_are_something_to_show() {
+        for stage in [false, true] {
+            let (dir, mut git_repo, _) = branch_from_main(&[]);
+            std::fs::write(dir.path().join("f"), "changed\n").unwrap();
+            if stage {
+                git_repo.stage_file(std::path::Path::new("f")).unwrap();
+            }
+            assert!(!nothing_to_show(&mut git_repo), "staged: {stage}");
+        }
+    }
+
+    /// Undo refuses once the branch has moved on, so it is nothing to start for.
+    #[test]
+    fn an_operation_that_can_no_longer_be_undone_is_nothing_to_show() {
+        let (dir, mut git_repo, oids) = branch_from_main(&["one\n", "two\n"]);
+        git_repo.drop_commit(&oids[1], &oids[1]).unwrap();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let main = repo.revparse_single("main").unwrap();
+        repo.reset(&main, git2::ResetType::Hard, None).unwrap();
+        assert!(nothing_to_show(&mut git_repo));
+    }
+
     /// The fallback picks the branch by its full name, so it must look it up by
     /// that name too: by its short one, git finds the tag first.
     #[test]
     fn a_fallback_branch_is_not_mistaken_for_a_tag_of_the_same_name() {
         use clap::Parser;
         let (dir, branch_tip) = branch_and_tag_named_master();
-        let git_repo = git_tailor::repo::Git2Repo::open(dir.path().to_path_buf()).unwrap();
+        let git_repo = Git2Repo::open(dir.path().to_path_buf()).unwrap();
 
         let bounds = resolve_oid_bounds(&git_repo, &Cli::parse_from(["gt"])).unwrap();
 
