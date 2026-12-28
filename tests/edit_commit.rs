@@ -606,6 +606,28 @@ fn no_operation_replaces_an_edit_that_could_not_be_aborted() {
     assert_eq!(git_repo.head_oid().unwrap(), Oid::from(f.head));
 }
 
+/// They cannot be stashed, and git's own words for it name neither the files nor
+/// the way out.
+#[test]
+fn aborting_an_edit_with_unresolved_conflicts_says_what_to_do() {
+    let f = fixture();
+    let mut git_repo = f.test.git_repo();
+    git_repo
+        .begin_edit(&Oid::from(f.edited), &Oid::from(f.head))
+        .unwrap();
+    let ours = f.test.commit_file("c.txt", "ours\n", "ours");
+    let theirs = f.test.repo.find_commit(f.head).unwrap();
+    f.test.repo.cherrypick(&theirs, None).unwrap();
+
+    for autostash in [true, false] {
+        git_repo.set_autostash(autostash);
+        let error = format!("{:#}", git_repo.abort_edit().unwrap_err());
+        assert!(error.contains("c.txt"), "{error}");
+        assert!(error.contains("resolve"), "{error}");
+    }
+    assert_eq!(git_repo.head_oid().unwrap(), Oid::from(ours));
+}
+
 /// Aborting restores the original tip, which brings back every file the edited
 /// commit did not have — the same collision `begin_edit` already refuses, on the
 /// way back out.
