@@ -220,20 +220,28 @@ pub(super) fn auto_stage_resolved_conflicts(repo: &mut Git2Repo, files: &[PathBu
 
     let undecided = undecided_conflicts(repo)?;
     let is_undecided = |path: &PathBuf| undecided.iter().any(|file| file.path == *path);
+    let unwritten = unwritten_conflicts(repo)?;
     // One file that cannot be read must not keep the others from being staged.
     let mut result = Ok(());
     for path in files.iter().filter(|path| !is_undecided(path)) {
-        result = result.and(stage_if_resolved(repo, &workdir, path));
+        result = result.and(stage_if_resolved(repo, &workdir, path, &unwritten));
     }
     result
 }
 
-fn stage_if_resolved(repo: &mut Git2Repo, workdir: &Path, path: &Path) -> Result<()> {
+/// `unwritten` are the conflicts whose file is missing without anyone having
+/// deleted it.
+fn stage_if_resolved(
+    repo: &mut Git2Repo,
+    workdir: &Path,
+    path: &Path,
+    unwritten: &[PathBuf],
+) -> Result<()> {
     let full_path = workdir.join(path);
     // Not `metadata`: a link is staged as itself, whatever it points at.
     let resolved = match std::fs::symlink_metadata(&full_path) {
         // Deleted, which staging records.
-        Err(_) => true,
+        Err(_) => !unwritten.iter().any(|missing| missing == path),
         Ok(on_disk) if on_disk.is_symlink() => true,
         // Neither a submodule nor a directory in the file's place says whether
         // anyone has looked at it. Only staging it by hand settles it.
@@ -289,6 +297,33 @@ pub(super) fn keep_undecided_conflicts(repo: &mut Git2Repo, files: &[PathBuf]) -
 const LINK_MODE: u32 = 0o120000;
 const SUBMODULE_MODE: u32 = 0o160000;
 
+/// Whether libgit2 left the conflict out of the working tree, as it does when a
+/// submodule is involved. A file only one side has is written all the same,
+/// unless it is the submodule.
+fn is_unwritten(conflict: &git2::IndexConflict) -> bool {
+    let is_submodule =
+        |side: &Option<git2::IndexEntry>| side.as_ref().is_some_and(|s| s.mode == SUBMODULE_MODE);
+    is_submodule(&conflict.our)
+        || is_submodule(&conflict.their)
+        || (is_submodule(&conflict.ancestor) && conflict.our.is_some() && conflict.their.is_some())
+}
+
+/// The conflicted paths that were never written to the working tree.
+fn unwritten_conflicts(repo: &Git2Repo) -> Result<Vec<PathBuf>> {
+    let mut index = repo.inner.index()?;
+    index.read(true)?;
+    let mut unwritten = Vec::new();
+    for conflict in index.conflicts()? {
+        let conflict = conflict?;
+        if is_unwritten(&conflict)
+            && let Some(side) = conflict.our.or(conflict.their)
+        {
+            unwritten.push(crate::domain::bytes_to_path(&side.path));
+        }
+    }
+    Ok(unwritten)
+}
+
 /// Why libgit2 could not mark a conflict in the file, and the side its checkout
 /// wrote to the working tree instead. `None` when it wrote markers or nothing.
 ///
@@ -300,11 +335,11 @@ fn side_written_whole(
     use ConflictSide::{Ours, Theirs};
     use UnmarkedCause::{Binary, OneSided, Symlink};
 
-    let is = |side: &Option<git2::IndexEntry>, mode| side.as_ref().is_some_and(|s| s.mode == mode);
-    let (ours, theirs) = (&conflict.our, &conflict.their);
-    if is(ours, SUBMODULE_MODE) || is(theirs, SUBMODULE_MODE) {
+    if is_unwritten(conflict) {
         return Ok(None);
     }
+    let is = |side: &Option<git2::IndexEntry>, mode| side.as_ref().is_some_and(|s| s.mode == mode);
+    let (ours, theirs) = (&conflict.our, &conflict.their);
     match (ours, theirs) {
         (None, None) => return Ok(None),
         (Some(_), None) => return Ok(Some((OneSided, Ours))),
