@@ -367,6 +367,26 @@ impl InProgress {
     }
 }
 
+/// An interrupted operation on a branch that is not checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptedElsewhere {
+    /// What was interrupted, as in "an interrupted drop".
+    pub operation: String,
+    /// The branch it is on, by its short name.
+    pub branch: String,
+}
+
+impl std::fmt::Display for InterruptedElsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { operation, branch } = self;
+        write!(
+            f,
+            "An interrupted {operation} is waiting on {branch}. Switch to {branch} and \
+             start gt there to recover it, or run `gt --clean-journal` to discard it"
+        )
+    }
+}
+
 /// Result of finishing an in-progress "Edit".
 #[derive(Debug)]
 pub enum EditOutcome {
@@ -662,6 +682,11 @@ pub trait RepoRead {
 
     /// Whether the journal holds anything to recover, undo or redo.
     fn has_journal_entries(&self) -> Result<bool>;
+
+    /// The interrupted operation in the journal, if it is waiting on another
+    /// branch than the one checked out. Recovering it from here would write to
+    /// a branch and a working tree it has nothing to do with.
+    fn interrupted_elsewhere(&self) -> Result<Option<InterruptedElsewhere>>;
 }
 
 /// Every history-mutating and journal/undo/staging operation on a repository —

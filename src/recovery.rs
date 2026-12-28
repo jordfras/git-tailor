@@ -253,7 +253,9 @@ mod tests {
     use super::*;
     use crate::mock_repo::{MockRepo, make_conflict_state, mock_lifted_row};
     use git_tailor::Oid;
-    use git_tailor::repo::{ConflictState, EditInProgress, LiftedRow, Resume, WorktreeSource};
+    use git_tailor::repo::{
+        ConflictState, EditInProgress, InterruptedElsewhere, LiftedRow, Resume, WorktreeSource,
+    };
 
     /// The OID `MockRepo::head_oid` reports.
     fn mock_head() -> Oid {
@@ -665,6 +667,32 @@ mod tests {
             0,
             "must not restore the auto-stash when the branch was never restored"
         );
+    }
+
+    #[test]
+    fn an_operation_waiting_on_another_branch_is_only_reported() {
+        for journal in [
+            InProgress::Edit(EditInProgress::default()),
+            InProgress::Conflict(Box::new(conflict_at_head())),
+            InProgress::WorktreeSquash(live_snapshot(WorktreeSource::Staged)),
+        ] {
+            let mut repo = MockRepo {
+                journal: Some(journal),
+                elsewhere: Some(InterruptedElsewhere {
+                    operation: "drop".to_string(),
+                    branch: "feature".to_string(),
+                }),
+                ..Default::default()
+            };
+            let app = recover(&mut repo);
+
+            let message = app.status.message.as_deref().unwrap_or_default();
+            assert!(message.contains("Switch to feature"), "{message}");
+            assert!(matches!(app.mode, AppMode::CommitList));
+            assert_eq!(repo.restore_lifted_calls.get(), 0);
+            assert_eq!(repo.clear_journal_calls.get(), 0);
+            assert_eq!(repo.autostash_restore_calls.get(), 0);
+        }
     }
 
     /// A paused conflict is the one case the user is asked about, because

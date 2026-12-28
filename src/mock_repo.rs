@@ -100,6 +100,8 @@ pub(crate) struct MockRepo {
     pub(crate) rescue_ok: bool,
     /// What `read_journal` answers, for the startup-recovery tests.
     pub(crate) journal: Option<git_tailor::repo::InProgress>,
+    /// What `interrupted_elsewhere` answers.
+    pub(crate) elsewhere: Option<git_tailor::repo::InterruptedElsewhere>,
     /// When set, the journal reads back as unreadable, with this as the reason.
     pub(crate) journal_corrupt: Option<String>,
     /// When set, the journal reads back as written by a newer format version.
@@ -221,6 +223,7 @@ impl Default for MockRepo {
             recorded_lifted: None,
             rescue_ok: true,
             journal: None,
+            elsewhere: None,
             journal_corrupt: None,
             journal_newer_version: None,
             no_identity: false,
@@ -368,6 +371,12 @@ impl RepoRead for MockRepo {
 
     fn has_journal_entries(&self) -> anyhow::Result<bool> {
         unimplemented!()
+    }
+
+    fn interrupted_elsewhere(
+        &self,
+    ) -> anyhow::Result<Option<git_tailor::repo::InterruptedElsewhere>> {
+        Ok(self.elsewhere.clone())
     }
 }
 

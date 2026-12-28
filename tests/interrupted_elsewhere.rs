@@ -1,0 +1,105 @@
+// Copyright 2026 Thomas Johannesson
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Finding an interrupted operation that belongs to another branch than the one
+//! checked out.
+
+#[allow(dead_code)]
+mod common;
+
+use common::prelude::*;
+use git_tailor::repo::{InterruptedElsewhere, WorktreeSource};
+
+fn on_feature(operation: &str) -> Option<InterruptedElsewhere> {
+    Some(InterruptedElsewhere {
+        operation: operation.to_string(),
+        branch: "feature".to_string(),
+    })
+}
+
+/// `feature`, checked out, with two commits to `a.txt` past `main`.
+fn feature_past_main() -> (common::TestRepo, [Oid; 2]) {
+    let test = common::TestRepo::new();
+    let base = test.commit_file("a.txt", "base\n", "base");
+    test.repo
+        .branch("feature", &test.repo.find_commit(base).unwrap(), true)
+        .unwrap();
+    test.repo.set_head("refs/heads/feature").unwrap();
+    let commits = ["one\n", "two\n"].map(|v| Oid::from(test.commit_file("a.txt", v, v)));
+    (test, commits)
+}
+
+fn elsewhere(test: &common::TestRepo) -> Option<InterruptedElsewhere> {
+    test.git_repo().interrupted_elsewhere().unwrap()
+}
+
+#[test]
+fn an_edit_is_elsewhere_on_another_branch_only() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    assert_eq!(elsewhere(&test), None);
+
+    test.repo.set_head("refs/heads/main").unwrap();
+    assert_eq!(elsewhere(&test), on_feature("edit"));
+}
+
+/// A rebase in the edit's shell detaches HEAD.
+#[test]
+fn an_edit_is_not_elsewhere_on_a_detached_head() {
+    let (test, [edited, head]) = feature_past_main();
+    test.git_repo().begin_edit(&edited, &head).unwrap();
+    test.repo
+        .set_head_detached(git2::Oid::from(&edited))
+        .unwrap();
+    assert_eq!(elsewhere(&test), None);
+}
+
+/// Dropping the first commit leaves `feature` on the very commit `main` is on.
+#[test]
+fn a_conflict_is_elsewhere_on_another_branch_on_the_same_commit() {
+    let (test, [dropped, head]) = feature_past_main();
+    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
+    assert_eq!(elsewhere(&test), None);
+
+    test.repo.set_head("refs/heads/main").unwrap();
+    assert_eq!(elsewhere(&test), on_feature("drop"));
+}
+
+/// Recovery discards such a record, whichever branch it is found from.
+#[test]
+fn a_conflict_whose_branch_has_moved_on_is_not_waiting() {
+    let (test, [dropped, head]) = feature_past_main();
+    expect_rebase_conflict!(test.git_repo().drop_commit(&dropped, &head).unwrap());
+    test.repo.set_head("refs/heads/main").unwrap();
+    test.repo
+        .reference(
+            "refs/heads/feature",
+            git2::Oid::from(&head),
+            true,
+            "moved on",
+        )
+        .unwrap();
+    assert_eq!(elsewhere(&test), None);
+}
+
+#[test]
+fn a_fold_is_elsewhere_on_another_branch() {
+    let (test, _) = feature_past_main();
+    test.write_file("a.txt", "changed\n");
+    common::lift_at_head(&mut test.git_repo(), WorktreeSource::Unstaged).unwrap();
+    assert_eq!(elsewhere(&test), None);
+
+    test.repo.set_head("refs/heads/main").unwrap();
+    assert_eq!(elsewhere(&test), on_feature("squash of unstaged changes"));
+}

@@ -247,6 +247,10 @@ impl RepoRead for Git2Repo {
     fn has_journal_entries(&self) -> Result<bool> {
         journal::has_entries(self)
     }
+
+    fn interrupted_elsewhere(&self) -> Result<Option<crate::repo::InterruptedElsewhere>> {
+        Ok(None)
+    }
 }
 
 /// Resolve our hex-string `Oid` to the `git2::Oid` of the object it names.
