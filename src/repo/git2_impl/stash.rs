@@ -172,6 +172,16 @@ impl Git2Repo {
     /// Stash what an abandoned edit left uncommitted. No record names it, as it
     /// is the user's to put back: it was made on commits that are going away.
     pub(super) fn stash_abandoned_edit(&mut self) -> Result<Option<Oid>> {
+        // Neither git nor libgit2 can stash an unmerged index.
+        let conflicted = conflict::read_conflicting_files(self);
+        if !conflicted.is_empty() {
+            let files: Vec<_> = conflicted.iter().map(|f| f.display().to_string()).collect();
+            anyhow::bail!(
+                "unresolved conflicts in {}. Stage them resolved, or abort the rebase or \
+                 cherry-pick that left them, and restart gt",
+                files.join(", ")
+            );
+        }
         if !self.is_worktree_dirty()? {
             return Ok(None);
         }

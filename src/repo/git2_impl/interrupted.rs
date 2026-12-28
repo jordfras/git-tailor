@@ -74,23 +74,30 @@ pub(super) fn unfinished(repo: &Git2Repo) -> Option<UnfinishedOperation> {
         return None;
     }
     let original_tip = original_tip(repo, &record);
-    let branch = record.branch_refname();
-    let left = match tip_of(repo, branch) {
-        None => LeftBranch::Deleted,
-        // A fold's temporary commit is on top of the original tip.
-        Some(tip) if is_fold_at(&record, tip) => LeftBranch::PartWay,
-        Some(tip) if contains(repo, tip, &original_tip) => return None,
-        Some(_) if standing(repo, &record).ok()? == Standing::Outdated => LeftBranch::Moved,
-        Some(_) => LeftBranch::PartWay,
-    };
+    let left = left_branch(repo, &record, &original_tip)?;
     Some(UnfinishedOperation {
         operation: record.operation(),
-        branch: match short_branch(branch) {
+        branch: match short_branch(record.branch_refname()) {
             "" => "the branch".to_string(),
             name => name.to_string(),
         },
         original_tip,
         left,
+    })
+}
+
+/// What became of the branch, or `None` when every commit is back on it.
+fn left_branch(repo: &Git2Repo, record: &InProgress, original_tip: &Oid) -> Option<LeftBranch> {
+    let Some(tip) = tip_of(repo, record.branch_refname()) else {
+        return Some(LeftBranch::Deleted);
+    };
+    // A fold's temporary commit is on top of the original tip.
+    if !is_fold_at(record, tip) && contains(repo, tip, original_tip) {
+        return None;
+    }
+    Some(match standing(repo, record).ok()? {
+        Standing::Outdated => LeftBranch::Moved,
+        Standing::Here | Standing::Elsewhere => LeftBranch::PartWay,
     })
 }
 

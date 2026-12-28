@@ -31,8 +31,13 @@ The format is based on
   discarding them, or, with `--no-stash`, refuses while there are any. No other
   operation starts until the edit is recovered, as it would replace the record of
   the commits to restore
+- An interrupted operation follows its branch when that is renamed, instead of
+  being discarded
+- Ctrl-C while an interrupted operation is still to be recovered no longer applies
+  the changes stashed for it to whichever branch is checked out
 - `gt --clean-journal` says so when the interrupted operation it discards has left
-  commits off the branch, and prints the command that brings them back
+  commits off the branch, and prints the command that brings them back, or that
+  shows them when the branch has moved since
 - The commit list is up to date when `gt` has recovered an interrupted operation
   at startup, instead of showing the commits from before until reloaded
 - `gt completions` refuses a flag or base branch given before it, such as

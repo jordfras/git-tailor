@@ -623,7 +623,7 @@ fn aborting_an_edit_with_unresolved_conflicts_says_what_to_do() {
         git_repo.set_autostash(autostash);
         let error = format!("{:#}", git_repo.abort_edit().unwrap_err());
         assert!(error.contains("c.txt"), "{error}");
-        assert!(error.contains("resolve"), "{error}");
+        assert!(error.contains("resolved, or abort"), "{error}");
     }
     assert_eq!(git_repo.head_oid().unwrap(), Oid::from(ours));
 }
