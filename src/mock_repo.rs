@@ -299,6 +299,10 @@ impl RepoRead for MockRepo {
     fn get_config_string(&self, _: &str) -> anyhow::Result<Option<String>> {
         unimplemented!()
     }
+
+    fn get_config_bool(&self, _: &str) -> anyhow::Result<Option<bool>> {
+        unimplemented!()
+    }
     fn workdir(&self) -> Option<std::path::PathBuf> {
         unimplemented!()
     }

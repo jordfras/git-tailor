@@ -139,6 +139,10 @@ impl RepoRead for StubRepo {
     fn get_config_string(&self, _key: &str) -> Result<Option<String>> {
         unimplemented!()
     }
+
+    fn get_config_bool(&self, _key: &str) -> Result<Option<bool>> {
+        unimplemented!()
+    }
     fn workdir(&self) -> Option<std::path::PathBuf> {
         unimplemented!()
     }

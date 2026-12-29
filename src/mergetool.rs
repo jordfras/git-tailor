@@ -20,6 +20,8 @@
 //   - The shell command has access to $LOCAL (ours), $REMOTE (theirs),
 //     $BASE (ancestor), and $MERGED (the working-tree file to save the result)
 //   - git runs the cmd through a shell and waits for it to exit
+//   - `mergetool.<name>.trustExitCode` says whether its exit code tells if the
+//     file was resolved; if not, whether the file changed does
 //
 // We follow the same contract: write the three index stages to temp files,
 // substitute the variables in Rust and launch the tool directly, then stage
@@ -30,30 +32,46 @@ use crate::repo::GitRepo;
 use anyhow::{Context, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 
-/// Resolve the shell command to use for the configured merge tool.
-///
-/// Lookup order:
-/// 1. `merge.tool` config → tool name
-/// 2. `mergetool.<name>.cmd` → custom shell command for that tool
-/// 3. Built-in patterns for well-known tools
+/// A merge tool and how to tell whether it succeeded.
+pub struct MergeTool {
+    /// The command line, with the variables above in it.
+    pub cmd: String,
+    pub trust_exit_code: bool,
+}
+
+/// As git has it, for the tools in [`builtin_cmd`]. A custom command for one of
+/// them does not change it.
+fn has_reliable_exit_code(name: &str) -> bool {
+    name == "kdiff3" || name.starts_with("vimdiff") || name.starts_with("nvimdiff")
+}
+
+/// The merge tool that `merge.tool` names, with its command from
+/// `mergetool.<name>.cmd` or else the built-in one.
 ///
 /// Returns `None` when no merge tool is configured or the named tool is not
 /// recognized and has no custom cmd.
-pub fn resolve_merge_tool_cmd(repo: &impl GitRepo) -> Result<Option<String>> {
+pub fn resolve_merge_tool(repo: &impl GitRepo) -> Result<Option<MergeTool>> {
     let Some(name) = repo.get_config_string("merge.tool")? else {
         return Ok(None);
     };
-    let name = name.trim().to_string();
+    let name = name.trim();
 
-    if let Some(cmd) = repo.get_config_string(&format!("mergetool.{name}.cmd"))? {
-        let cmd = cmd.trim().to_string();
-        if !cmd.is_empty() {
-            return Ok(Some(cmd));
-        }
-    }
-
-    Ok(builtin_cmd(&name))
+    let custom_cmd = repo
+        .get_config_string(&format!("mergetool.{name}.cmd"))?
+        .map(|cmd| cmd.trim().to_string())
+        .filter(|cmd| !cmd.is_empty());
+    let Some(cmd) = custom_cmd.or_else(|| builtin_cmd(name)) else {
+        return Ok(None);
+    };
+    let trust_exit_code = repo
+        .get_config_bool(&format!("mergetool.{name}.trustExitCode"))?
+        .unwrap_or_else(|| has_reliable_exit_code(name));
+    Ok(Some(MergeTool {
+        cmd,
+        trust_exit_code,
+    }))
 }
 
 /// Shell command for well-known built-in merge tools.
@@ -80,12 +98,13 @@ fn builtin_cmd(name: &str) -> Option<String> {
 ///
 /// Suspends the TUI before the first tool invocation and restores it after the
 /// last one, so each tool instance has full control of the terminal. The TUI is
-/// always restored, even when a tool exits with a non-zero status.
+/// always restored, even when a tool exits with a non-zero status. A tool that
+/// fails on one file is still started for the ones after it.
 ///
 /// Returns `true` when the tool was invoked for at least one file, or `false`
 /// when no merge tool is configured (so the caller can show a hint).
 pub fn run_mergetool(repo: &mut impl GitRepo, conflicting_files: &[PathBuf]) -> Result<bool> {
-    let Some(cmd) = resolve_merge_tool_cmd(repo)? else {
+    let Some(tool) = resolve_merge_tool(repo)? else {
         return Ok(false);
     };
 
@@ -97,7 +116,7 @@ pub fn run_mergetool(repo: &mut impl GitRepo, conflicting_files: &[PathBuf]) -> 
         .workdir()
         .ok_or_else(|| anyhow::anyhow!("repository has no working directory"))?;
 
-    run_for_all_files(&cmd, &workdir, repo, conflicting_files)?;
+    run_for_all_files(&tool, &workdir, repo, conflicting_files)?;
     Ok(true)
 }
 
@@ -107,24 +126,39 @@ pub fn run_mergetool(repo: &mut impl GitRepo, conflicting_files: &[PathBuf]) -> 
 /// Use [`run_mergetool`] from application code — it handles TUI suspend/restore.
 #[doc(hidden)]
 pub fn run_for_all_files(
-    cmd: &str,
+    tool: &MergeTool,
     workdir: &Path,
     repo: &mut impl GitRepo,
     files: &[PathBuf],
 ) -> Result<()> {
+    let mut failures = Vec::new();
     for file_path in files {
-        run_tool_for_file(cmd, workdir, repo, file_path)
+        let verdict = run_tool_for_file(tool, workdir, repo, file_path)
             .with_context(|| format!("merge tool failed on '{}'", file_path.display()))?;
+        if let ToolVerdict::Failed(status) = verdict {
+            failures.push(format!("'{}' ({status})", file_path.display()));
+        }
+    }
+    if !failures.is_empty() {
+        anyhow::bail!("not resolved: {}", failures.join(", "));
     }
     Ok(())
 }
 
+/// Whether the tool counts as having failed on a file: by its exit code when
+/// that is trusted, and otherwise only if it left the file unchanged as well.
+enum ToolVerdict {
+    /// The file may still have conflict markers in it.
+    Finished,
+    Failed(ExitStatus),
+}
+
 fn run_tool_for_file(
-    cmd: &str,
+    tool: &MergeTool,
     workdir: &Path,
     repo: &mut impl GitRepo,
     file_path: &Path,
-) -> Result<()> {
+) -> Result<ToolVerdict> {
     let base_content = repo
         .read_index_stage(file_path, 1)
         .context("failed to read base stage")?
@@ -182,8 +216,8 @@ fn run_tool_for_file(
     // Split the command template into program + args, then substitute the
     // well-known variables so the tool can be launched directly without a shell.
     // This works on all platforms and handles paths with spaces correctly.
-    let mut parts = shell_words::split(cmd)
-        .with_context(|| format!("failed to parse merge tool command `{cmd}`"))?;
+    let mut parts = shell_words::split(&tool.cmd)
+        .with_context(|| format!("failed to parse merge tool command `{}`", tool.cmd))?;
     if parts.is_empty() {
         anyhow::bail!("merge tool command is empty");
     }
@@ -199,6 +233,7 @@ fn run_tool_for_file(
     let prog = substitute(parts.remove(0));
     let args: Vec<std::ffi::OsString> = parts.into_iter().map(substitute).collect();
 
+    let content_before = std::fs::read(&merged_path).ok();
     let status = std::process::Command::new(&prog)
         .args(&args)
         .status()
@@ -210,8 +245,9 @@ fn run_tool_for_file(
     drop(local_tmp);
     drop(remote_tmp);
 
-    if !status.success() {
-        anyhow::bail!("merge tool exited with {status}");
+    let wrote_file = || std::fs::read(&merged_path).ok() != content_before;
+    if !status.success() && (tool.trust_exit_code || !wrote_file()) {
+        return Ok(ToolVerdict::Failed(status));
     }
 
     // Exiting 0 does not mean the tool resolved the file: one closed without
@@ -219,7 +255,7 @@ fn run_tool_for_file(
     repo.auto_stage_resolved_conflicts(&[file_path.to_path_buf()])
         .with_context(|| format!("failed to stage resolved file '{}'", file_path.display()))?;
 
-    Ok(())
+    Ok(ToolVerdict::Finished)
 }
 
 /// Substitute the merge tool's `$BASE`/`$LOCAL`/`$REMOTE`/`$MERGED` variables

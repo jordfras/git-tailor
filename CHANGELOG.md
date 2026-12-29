@@ -51,6 +51,11 @@ The format is based on
   conflicted, and a leftover closing marker is no longer missed
 - A file stays conflicted when the merge tool exits successfully but leaves
   conflict markers in it, instead of being staged with the markers
+- A merge tool that exits with an error after saving the file is no longer
+  reported as failed, unless its exit code is known to be reliable, as for
+  `kdiff3` and `vimdiff`. `mergetool.<name>.trustExitCode` overrides this, as
+  under `git mergetool`
+- When the merge tool fails on one file, it is still opened for the ones after it
 - Setting `merge.tool` to `vimdiff2`, `vimdiff3`, `nvimdiff` or `nvimdiff2`
   works. These are git's names for window layouts in Vim and Neovim, but `gt`
   tried to run them as programs, which do not exist

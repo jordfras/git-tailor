@@ -135,6 +135,14 @@ impl RepoRead for Git2Repo {
         }
     }
 
+    fn get_config_bool(&self, key: &str) -> Result<Option<bool>> {
+        match self.inner.config()?.get_bool(key) {
+            Ok(value) => Ok(Some(value)),
+            Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     fn workdir(&self) -> Option<std::path::PathBuf> {
         self.inner.workdir().map(|p| p.to_path_buf())
     }
