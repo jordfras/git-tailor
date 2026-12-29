@@ -20,6 +20,8 @@
 //   - The shell command has access to $LOCAL (ours), $REMOTE (theirs),
 //     $BASE (ancestor), and $MERGED (the working-tree file to save the result)
 //   - git runs the cmd through a shell and waits for it to exit
+//   - `mergetool.<name>.trustExitCode` says whether its exit code tells if the
+//     file was resolved; if not, whether the file changed does
 //
 // We follow the same contract: write the three index stages to temp files,
 // substitute the variables in Rust and launch the tool directly, then stage
@@ -30,30 +32,47 @@ use crate::repo::GitRepo;
 use anyhow::{Context, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use tempfile::NamedTempFile;
 
-/// Resolve the shell command to use for the configured merge tool.
-///
-/// Lookup order:
-/// 1. `merge.tool` config → tool name
-/// 2. `mergetool.<name>.cmd` → custom shell command for that tool
-/// 3. Built-in patterns for well-known tools
+/// A merge tool and how to tell whether it succeeded.
+pub struct MergeTool {
+    /// The command line, with the variables above in it.
+    pub cmd: String,
+    pub trust_exit_code: bool,
+}
+
+/// As git has it, for the tools in [`builtin_cmd`]. A custom command for one of
+/// them does not change it.
+fn has_reliable_exit_code(name: &str) -> bool {
+    name == "kdiff3" || name.starts_with("vimdiff") || name.starts_with("nvimdiff")
+}
+
+/// The merge tool that `merge.tool` names, with its command from
+/// `mergetool.<name>.cmd` or else the built-in one.
 ///
 /// Returns `None` when no merge tool is configured or the named tool is not
 /// recognized and has no custom cmd.
-pub fn resolve_merge_tool_cmd(repo: &impl GitRepo) -> Result<Option<String>> {
+pub fn resolve_merge_tool(repo: &impl GitRepo) -> Result<Option<MergeTool>> {
     let Some(name) = repo.get_config_string("merge.tool")? else {
         return Ok(None);
     };
-    let name = name.trim().to_string();
+    let name = name.trim();
 
-    if let Some(cmd) = repo.get_config_string(&format!("mergetool.{name}.cmd"))? {
-        let cmd = cmd.trim().to_string();
-        if !cmd.is_empty() {
-            return Ok(Some(cmd));
-        }
-    }
-
-    Ok(builtin_cmd(&name))
+    let custom_cmd = repo
+        .get_config_string(&format!("mergetool.{name}.cmd"))?
+        .map(|cmd| cmd.trim().to_string())
+        .filter(|cmd| !cmd.is_empty());
+    let Some(cmd) = custom_cmd.or_else(|| builtin_cmd(name)) else {
+        return Ok(None);
+    };
+    let trust_exit_code = repo
+        .get_config_bool(&format!("mergetool.{name}.trustExitCode"))?
+        .unwrap_or_else(|| has_reliable_exit_code(name));
+    Ok(Some(MergeTool {
+        cmd,
+        trust_exit_code,
+    }))
 }
 
 /// Shell command for well-known built-in merge tools.
@@ -65,7 +84,8 @@ fn builtin_cmd(name: &str) -> Option<String> {
         "vimdiff3" => Some("vimdiff -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
         "nvimdiff" | "nvimdiff2" => Some("nvim -d $LOCAL $MERGED $REMOTE".to_string()),
         "nvimdiff3" => Some("nvim -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
-        "meld" => Some("meld $LOCAL $MERGED $REMOTE".to_string()),
+        // Without `--output` the middle pane would be the file with the markers.
+        "meld" => Some("meld --output=$MERGED $LOCAL $BASE $REMOTE".to_string()),
         "kdiff3" => Some(
             "kdiff3 --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" \
              --L3 \"$MERGED (Remote)\" -o $MERGED $BASE $LOCAL $REMOTE"
@@ -80,12 +100,13 @@ fn builtin_cmd(name: &str) -> Option<String> {
 ///
 /// Suspends the TUI before the first tool invocation and restores it after the
 /// last one, so each tool instance has full control of the terminal. The TUI is
-/// always restored, even when a tool exits with a non-zero status.
+/// always restored, even when a tool exits with a non-zero status. A tool that
+/// fails on one file is still started for the ones after it.
 ///
 /// Returns `true` when the tool was invoked for at least one file, or `false`
 /// when no merge tool is configured (so the caller can show a hint).
 pub fn run_mergetool(repo: &mut impl GitRepo, conflicting_files: &[PathBuf]) -> Result<bool> {
-    let Some(cmd) = resolve_merge_tool_cmd(repo)? else {
+    let Some(tool) = resolve_merge_tool(repo)? else {
         return Ok(false);
     };
 
@@ -97,7 +118,7 @@ pub fn run_mergetool(repo: &mut impl GitRepo, conflicting_files: &[PathBuf]) -> 
         .workdir()
         .ok_or_else(|| anyhow::anyhow!("repository has no working directory"))?;
 
-    run_for_all_files(&cmd, &workdir, repo, conflicting_files)?;
+    run_for_all_files(&tool, &workdir, repo, conflicting_files)?;
     Ok(true)
 }
 
@@ -107,81 +128,110 @@ pub fn run_mergetool(repo: &mut impl GitRepo, conflicting_files: &[PathBuf]) -> 
 /// Use [`run_mergetool`] from application code — it handles TUI suspend/restore.
 #[doc(hidden)]
 pub fn run_for_all_files(
-    cmd: &str,
+    tool: &MergeTool,
     workdir: &Path,
     repo: &mut impl GitRepo,
     files: &[PathBuf],
 ) -> Result<()> {
+    let mut failures = Vec::new();
     for file_path in files {
-        run_tool_for_file(cmd, workdir, repo, file_path)
+        let verdict = run_tool_for_file(tool, workdir, repo, file_path)
             .with_context(|| format!("merge tool failed on '{}'", file_path.display()))?;
+        if let ToolVerdict::Failed(status) = verdict {
+            failures.push(format!("'{}' ({status})", file_path.display()));
+        }
+    }
+    if !failures.is_empty() {
+        anyhow::bail!("not resolved: {}", failures.join(", "));
     }
     Ok(())
 }
 
+/// Whether the tool counts as having failed on a file: by its exit code when
+/// that is trusted, and otherwise only if it left the file unchanged as well.
+enum ToolVerdict {
+    /// The file may still have conflict markers in it.
+    Finished,
+    Failed(ExitStatus),
+}
+
 fn run_tool_for_file(
-    cmd: &str,
+    tool: &MergeTool,
     workdir: &Path,
     repo: &mut impl GitRepo,
     file_path: &Path,
-) -> Result<()> {
-    let base_content = repo
-        .read_index_stage(file_path, 1)
-        .context("failed to read base stage")?
-        .unwrap_or_default();
-    let ours_content = repo
-        .read_index_stage(file_path, 2)
-        .context("failed to read ours stage")?
-        .unwrap_or_default();
-    let theirs_content = repo
-        .read_index_stage(file_path, 3)
-        .context("failed to read theirs stage")?
-        .unwrap_or_default();
+) -> Result<ToolVerdict> {
+    let sides = ConflictSides::write(repo, file_path)?;
+    let merged_path = workdir.join(file_path);
 
+    let content_before = std::fs::read(&merged_path).ok();
+    let status = launch(&tool.cmd, &sides, &merged_path)?;
+    let succeeded = status.success()
+        || !tool.trust_exit_code && std::fs::read(&merged_path).ok() != content_before;
+    if !succeeded {
+        return Ok(ToolVerdict::Failed(status));
+    }
+
+    // Exiting 0 does not mean the tool resolved the file: one closed without
+    // saving may do so too.
+    repo.auto_stage_resolved_conflicts(&[file_path.to_path_buf()])
+        .with_context(|| format!("failed to stage resolved file '{}'", file_path.display()))?;
+
+    Ok(ToolVerdict::Finished)
+}
+
+/// The three versions of a conflicting file, in temp files that are deleted when
+/// this is dropped.
+struct ConflictSides {
+    base: NamedTempFile,
+    local: NamedTempFile,
+    remote: NamedTempFile,
+}
+
+impl ConflictSides {
+    fn write(repo: &impl GitRepo, file_path: &Path) -> Result<Self> {
+        Ok(Self {
+            base: write_index_stage(repo, file_path, 1, "BASE")?,
+            local: write_index_stage(repo, file_path, 2, "LOCAL")?,
+            remote: write_index_stage(repo, file_path, 3, "REMOTE")?,
+        })
+    }
+}
+
+/// Write one index stage to a temp file, empty when the file has no such stage.
+fn write_index_stage(
+    repo: &impl GitRepo,
+    file_path: &Path,
+    stage: i32,
+    name: &str,
+) -> Result<NamedTempFile> {
+    let content = repo
+        .read_index_stage(file_path, stage)
+        .with_context(|| format!("failed to read the {name} version"))?
+        .unwrap_or_default();
     // Include the original file extension so tools can apply syntax highlighting.
     let ext = file_path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
+    let write = || -> std::io::Result<NamedTempFile> {
+        let mut file = tempfile::Builder::new()
+            .suffix(&format!(".{name}{ext}"))
+            .tempfile()?;
+        file.write_all(&content)?;
+        file.flush()?;
+        Ok(file)
+    };
+    write().with_context(|| format!("failed to write the {name} temp file"))
+}
 
-    let mut base_tmp = tempfile::Builder::new()
-        .suffix(&format!(".BASE{ext}"))
-        .tempfile()
-        .context("failed to create BASE temp file")?;
-    let mut local_tmp = tempfile::Builder::new()
-        .suffix(&format!(".LOCAL{ext}"))
-        .tempfile()
-        .context("failed to create LOCAL temp file")?;
-    let mut remote_tmp = tempfile::Builder::new()
-        .suffix(&format!(".REMOTE{ext}"))
-        .tempfile()
-        .context("failed to create REMOTE temp file")?;
-
-    base_tmp
-        .write_all(&base_content)
-        .context("failed to write BASE temp file")?;
-    local_tmp
-        .write_all(&ours_content)
-        .context("failed to write LOCAL temp file")?;
-    remote_tmp
-        .write_all(&theirs_content)
-        .context("failed to write REMOTE temp file")?;
-
-    // Flush before the child process opens the files.
-    base_tmp.flush().context("failed to flush BASE temp file")?;
-    local_tmp
-        .flush()
-        .context("failed to flush LOCAL temp file")?;
-    remote_tmp
-        .flush()
-        .context("failed to flush REMOTE temp file")?;
-
-    let merged_path = workdir.join(file_path);
-
-    // Split the command template into program + args, then substitute the
-    // well-known variables so the tool can be launched directly without a shell.
-    // This works on all platforms and handles paths with spaces correctly.
+/// Run `cmd` until the user is done with the tool.
+///
+/// The template is split into program and arguments, and the variables then
+/// substituted, so the tool is launched without a shell. This works on all
+/// platforms and handles paths with spaces.
+fn launch(cmd: &str, sides: &ConflictSides, merged_path: &Path) -> Result<ExitStatus> {
     let mut parts = shell_words::split(cmd)
         .with_context(|| format!("failed to parse merge tool command `{cmd}`"))?;
     if parts.is_empty() {
@@ -190,36 +240,37 @@ fn run_tool_for_file(
     let substitute = |s: String| -> std::ffi::OsString {
         substitute_vars(
             &s,
-            base_tmp.path(),
-            local_tmp.path(),
-            remote_tmp.path(),
-            &merged_path,
+            sides.base.path(),
+            sides.local.path(),
+            sides.remote.path(),
+            merged_path,
         )
     };
     let prog = substitute(parts.remove(0));
-    let args: Vec<std::ffi::OsString> = parts.into_iter().map(substitute).collect();
+    let mut command = Command::new(&prog);
+    command.args(parts.into_iter().map(substitute));
+    let status = if exits_before_its_window_closes(Path::new(&prog)) {
+        wait_for_output_to_close(&mut command)
+    } else {
+        command.status()
+    };
+    status.with_context(|| format!("failed to launch merge tool `{}`", prog.to_string_lossy()))
+}
 
-    let status = std::process::Command::new(&prog)
-        .args(&args)
-        .status()
-        .with_context(|| format!("failed to launch merge tool `{}`", prog.to_string_lossy()))?;
+/// `opendiff` only hands the files over to FileMerge.
+fn exits_before_its_window_closes(prog: &Path) -> bool {
+    prog.file_name().is_some_and(|name| name == "opendiff")
+}
 
-    // Temp files are kept alive (not dropped) until here, ensuring the child
-    // can read them for the full duration of its execution.
-    drop(base_tmp);
-    drop(local_tmp);
-    drop(remote_tmp);
-
-    if !status.success() {
-        anyhow::bail!("merge tool exited with {status}");
+/// Run `command` until every process that inherited its stdout is done with it,
+/// as git does with `opendiff ... | cat`. Not for a tool that draws in the
+/// terminal, as its stdout is a pipe.
+fn wait_for_output_to_close(command: &mut Command) -> std::io::Result<ExitStatus> {
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    if let Some(mut output) = child.stdout.take() {
+        std::io::copy(&mut output, &mut std::io::stdout())?;
     }
-
-    // Exiting 0 does not mean the tool resolved the file: one closed without
-    // saving may do so too.
-    repo.auto_stage_resolved_conflicts(&[file_path.to_path_buf()])
-        .with_context(|| format!("failed to stage resolved file '{}'", file_path.display()))?;
-
-    Ok(())
+    child.wait()
 }
 
 /// Substitute the merge tool's `$BASE`/`$LOCAL`/`$REMOTE`/`$MERGED` variables

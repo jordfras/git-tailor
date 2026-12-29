@@ -273,6 +273,29 @@ fn conflict_tool_failure_reports_the_tool_name() {
     assert!(msg.contains("boom"), "unexpected message: {msg}");
 }
 
+/// It may have resolved some of them before it failed on another.
+#[test]
+fn conflict_tool_failure_refreshes_the_files_left() {
+    let left = vec![std::path::PathBuf::from("left.txt")];
+    let mut repo = MockRepo {
+        conflicting_files: left.clone(),
+        ..MockRepo::default()
+    };
+    let mut app = AppState::default();
+    handle_run_conflict_tool(
+        &mut repo,
+        &mut app,
+        make_conflict_state(),
+        "Merge tool",
+        Err(anyhow::anyhow!("boom")),
+    );
+    let AppMode::RebaseConflict(state) = &app.mode else {
+        panic!("expected RebaseConflict mode, got {:?}", app.mode);
+    };
+    assert_eq!(state.conflicting_files, left);
+    assert!(app.status.is_error());
+}
+
 #[test]
 fn stash_tool_finished_refreshes_stash_dialog_keeping_the_label() {
     let mut repo = MockRepo {

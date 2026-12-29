@@ -328,8 +328,7 @@ fn finish_conflict_tool(
     app.undecided_files = None;
     match outcome {
         Ok(ToolRun::Finished) => {
-            let new_files = git_repo.read_conflicting_files();
-            app.mode = build_mode(new_files);
+            app.mode = build_mode(git_repo.read_conflicting_files());
             app.set_success_message(format!(
                 "{tool_name} finished \u{2014} press Enter when done or Esc to abort"
             ));
@@ -338,6 +337,7 @@ fn finish_conflict_tool(
             app.set_error_message("No merge tool configured (set merge.tool in git config)");
         }
         Err(e) => {
+            app.mode = build_mode(git_repo.read_conflicting_files());
             app.set_error_message(format!("{tool_name} failed: {e:#}"));
         }
     }

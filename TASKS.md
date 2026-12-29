@@ -110,22 +110,6 @@ Guidelines:
   extension or `[-]` WON'T DO with the evidence.
 
 ## Conflict Resolution
-- [X] T284 P2 bug - The built-in kdiff3 merge command lacks `--auto`, so kdiff3
-  opens its window even for conflicts it resolves on its own. Git's wrapper
-  (`mergetools/kdiff3`) passes it: kdiff3 then resolves what it can, saves and
-  exits without a window. Checked with `kdiff3 --auto` run headless: it resolves
-  edits to adjacent lines, and the same edit on both sides where one side also
-  changed the next line, without a window; git and libgit2 conflict on both.
-  Fix in `builtin_cmd` (`src/mergetool.rs`).
-  Same command: label the panes as git does, `$MERGED (Base)`, `$MERGED (Local)`
-  and `$MERGED (Remote)`. Today the base pane is titled with the merged file's
-  path, and the other two with temp file names.
-  Related: `run_tool_for_file` stages the file whenever the tool exits 0, without
-  checking for leftover conflict markers. Git trusts kdiff3's exit code
-  (`exit_code_trustable` in its wrapper), but not that of every tool: without
-  `trustExitCode` it checks whether `$MERGED` changed, and asks if not. Check
-  `<<<<<<<`/`>>>>>>>` lines in `$MERGED` before staging, whatever the tool, and
-  leave the file conflicted if any remain. For kdiff3 that is stricter than git.
 - [ ] T285 P2 feat - Offer to resolve trivial conflicts in the conflict dialog,
   one proposal at a time, before (or instead of) the merge tool. Git and libgit2
   conflict on changes that merely touch; in git-tailor that is the common case:
@@ -159,54 +143,24 @@ Guidelines:
     LCS over the region, which is short.
   * Whether "apply both" for clean adjacent edits should also need a key, or
     only be shown. Start with a key; relax it if it proves tedious.
+  * Whether to build on the `diffbandit-diff` crate (Apache-2.0, no dependencies,
+    ported from IntelliJ) instead of the steps above. Its `MergeDocument` takes
+    base, ours and theirs, and has accept ours/theirs/both and undo. Tried with
+    0.3.0: it merges adjacent edits, an edit next to an insert, and the same edit
+    where one side also changed the next line, and leaves inserts at the same
+    point and different edits of the same word.
+    - It also merges edits to different words on one line, which goes beyond this
+      task and must never be applied unseen.
+    - It takes `&str`, so a file that is not UTF-8 stays with the merge tool.
+    - It is young: pin the version, or copy `merge.rs` and what it needs, with the
+      notices.
+  **Inspiration for the view:** the three panes of `diffbandit merge` (ours,
+  result, theirs), with connectors between them and one key per choice. Its code
+  draws on a screen type of its own rather than ratatui, so borrow the ideas, not
+  the code.
   Alternatives for users meanwhile: git-mediate and mergiraf (`mergiraf solve`)
   resolve trivial conflicts from the terminal, without asking. A built-in 3-way
   editor is out of scope: `nvimdiff3`/`vimdiff3` already cover the terminal.
-- [X] T286 P2 bug - A conflict without markers is staged as resolved when nobody
-  resolved it. `auto_stage_resolved_conflicts` stages any file without marker
-  lines, and a binary conflict never has any: pressing Continue, or closing the
-  merge tool without saving, accepts whatever is in the working tree. Git asks
-  "Was the merge successful?" when a tool whose exit code it does not trust
-  leaves the file unchanged. Find out which conflicts have no markers (binary,
-  modify/delete, others?) and require a sign that the user chose: the file
-  changed since the conflict was written, or an explicit confirmation. Must cover
-  Continue as well as the merge tool.
-- [ ] T287 P3 bug - A non-zero exit from the merge tool is always a failure, and
-  the remaining files are not opened. Git ignores the exit code of tools it does
-  not trust (`meld`, `opendiff`) and checks whether `$MERGED` changed instead.
-  Do the same for those, honor `mergetool.<name>.trustExitCode`, and consider
-  going on to the next file after a failure.
-- [ ] T288 P3 bug - `opendiff` may return while FileMerge is still open, and the
-  temp files it shows are then deleted. Git runs it as `opendiff ... | cat`,
-  presumably to wait for the window to close. Confirm on a Mac first. We launch
-  tools without a shell, so capture stdout through a pipe instead of `| cat`.
-  (Flags: HUMAN INPUT)
-- [ ] T289 P3 feat - Start `meld` from the base version, as git does:
-  `meld --output=$MERGED $LOCAL $BASE $REMOTE`. Today the middle pane is the file
-  with the conflict markers in it, which git does only for versions of meld
-  without `--output`. Git's `--auto-merge` is opt-in
-  (`mergetool.meld.useAutoMerge`); leave it out by default.
-- [X] T290 P2 bug - `gt` refuses to start on a branch without commits of its own
-  ("No commits to display"), before it looks at anything else. In 4.0.0 too.
-  * An interrupted operation is not offered for recovery. Drop the first commit
-    of a branch into a conflict and kill `gt`: the branch is parked on the
-    merge-base, so restarting prints the message and exits. The original tip is
-    only in the journal.
-  * After dropping every commit and quitting, undo should be out of reach for
-    the same reason. Confirm.
-  * Staged and unstaged changes cannot be looked at or staged before the first
-    commit.
-  Start when there are staged or unstaged changes, an interrupted operation, or
-  something to undo or redo. With none of them, keep the message and exit.
-  `--static` stays as it is. The checks are in `resolve_oid_bounds`
-  (`src/loader.rs`) and after loading in `src/tui.rs`.
-  Every view and key must cope with a list without commits, or without any rows:
-  navigation, the matrix, drop, squash, move, split and autofixup. First failing
-  test: the recovery case.
-- [X] T291 P2 bug - Undo and redo check the commit HEAD is on, but not the branch.
-  Rewrite a branch, fast-forward `main` to it, switch to `main` and press `u`:
-  `main` moves back to the history from before the rewrite. In 4.0.0 too. Record
-  the branch the undo history belongs to, and discard the history on any other.
 - [ ] T292 P3 feat - Keep a separate undo history per branch. There is one per
   working tree, and starting `gt` on another branch drops it, even just to look
   around. After switching back there is nothing to undo.

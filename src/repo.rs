@@ -670,6 +670,10 @@ pub trait RepoRead {
     /// Returns `Ok(None)` when the key does not exist.
     fn get_config_string(&self, key: &str) -> Result<Option<String>>;
 
+    /// As [`Self::get_config_string`], for any of the forms git takes for a
+    /// boolean.
+    fn get_config_bool(&self, key: &str) -> Result<Option<bool>>;
+
     /// Return the path of the repository's working directory, if any.
     ///
     /// Bare repositories have no working directory and return `None`.

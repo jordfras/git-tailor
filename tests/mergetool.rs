@@ -15,37 +15,40 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "mergetool/exit_code.rs"]
+mod exit_code;
+#[cfg(unix)]
+#[path = "mergetool/opendiff.rs"]
+mod opendiff;
+
 use common::prelude::*;
 use git_tailor::mergetool;
 
 // ---------------------------------------------------------------------------
-// resolve_merge_tool_cmd
+// resolve_merge_tool
 // ---------------------------------------------------------------------------
 
 #[test]
-fn resolve_merge_tool_cmd_returns_none_when_no_config() {
+fn resolve_merge_tool_returns_none_when_no_config() {
     let test = common::TestRepo::new();
     // Explicitly override any global merge.tool by setting it to an empty
     // string in the local config. An empty name has no builtin cmd and no
     // mergetool..cmd, so the function must return None.
     test.set_config("merge.tool", "");
     let git_repo = test.git_repo();
-    assert!(
-        mergetool::resolve_merge_tool_cmd(&git_repo)
-            .unwrap()
-            .is_none()
-    );
+    assert!(mergetool::resolve_merge_tool(&git_repo).unwrap().is_none());
 }
 
 #[test]
-fn resolve_merge_tool_cmd_returns_builtin_for_vimdiff() {
+fn resolve_merge_tool_returns_builtin_for_vimdiff() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "vimdiff");
     test.set_config("mergetool.vimdiff.cmd", "");
     let git_repo = test.git_repo();
-    let cmd = mergetool::resolve_merge_tool_cmd(&git_repo)
+    let cmd = mergetool::resolve_merge_tool(&git_repo)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cmd;
     assert!(
         cmd.contains("vimdiff"),
         "expected vimdiff in cmd, got: {cmd}"
@@ -58,14 +61,15 @@ fn resolve_merge_tool_cmd_returns_builtin_for_vimdiff() {
 }
 
 #[test]
-fn resolve_merge_tool_cmd_returns_builtin_for_kdiff3() {
+fn resolve_merge_tool_returns_builtin_for_kdiff3() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "kdiff3");
     test.set_config("mergetool.kdiff3.cmd", "");
     let git_repo = test.git_repo();
-    let cmd = mergetool::resolve_merge_tool_cmd(&git_repo)
+    let cmd = mergetool::resolve_merge_tool(&git_repo)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cmd;
     assert!(
         cmd.starts_with("kdiff3"),
         "expected kdiff3 command, got: {cmd}"
@@ -91,9 +95,10 @@ fn builtin_vimdiff_variants_run_a_program_that_exists() {
     ] {
         test.set_config("merge.tool", tool);
         test.set_config(&format!("mergetool.{tool}.cmd"), "");
-        let cmd = mergetool::resolve_merge_tool_cmd(&test.git_repo())
+        let cmd = mergetool::resolve_merge_tool(&test.git_repo())
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .cmd;
         assert_eq!(cmd.split(' ').next(), Some(program), "{tool}: {cmd}");
     }
 }
@@ -105,9 +110,10 @@ fn builtin_kdiff3_resolves_what_it_can_and_labels_its_panes() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "kdiff3");
     test.set_config("mergetool.kdiff3.cmd", "");
-    let cmd = mergetool::resolve_merge_tool_cmd(&test.git_repo())
+    let cmd = mergetool::resolve_merge_tool(&test.git_repo())
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cmd;
 
     assert!(cmd.contains(" --auto "), "expected --auto: {cmd}");
     for label in [
@@ -120,31 +126,33 @@ fn builtin_kdiff3_resolves_what_it_can_and_labels_its_panes() {
 }
 
 #[test]
-fn resolve_merge_tool_cmd_returns_builtin_for_meld() {
+fn resolve_merge_tool_returns_builtin_for_meld() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "meld");
     test.set_config("mergetool.meld.cmd", "");
     let git_repo = test.git_repo();
-    let cmd = mergetool::resolve_merge_tool_cmd(&git_repo)
+    let cmd = mergetool::resolve_merge_tool(&git_repo)
         .unwrap()
-        .unwrap();
-    assert_eq!(cmd, "meld $LOCAL $MERGED $REMOTE");
+        .unwrap()
+        .cmd;
+    assert_eq!(cmd, "meld --output=$MERGED $LOCAL $BASE $REMOTE");
 }
 
 #[test]
-fn resolve_merge_tool_cmd_prefers_custom_cmd_over_builtin() {
+fn resolve_merge_tool_prefers_custom_cmd_over_builtin() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "vimdiff");
     test.set_config("mergetool.vimdiff.cmd", "my-special-vimdiff $MERGED");
     let git_repo = test.git_repo();
-    let cmd = mergetool::resolve_merge_tool_cmd(&git_repo)
+    let cmd = mergetool::resolve_merge_tool(&git_repo)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cmd;
     assert_eq!(cmd, "my-special-vimdiff $MERGED");
 }
 
 #[test]
-fn resolve_merge_tool_cmd_returns_custom_cmd_for_unknown_tool() {
+fn resolve_merge_tool_returns_custom_cmd_for_unknown_tool() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "my-fancy-tool");
     test.set_config(
@@ -152,23 +160,20 @@ fn resolve_merge_tool_cmd_returns_custom_cmd_for_unknown_tool() {
         "fancy $LOCAL $REMOTE $MERGED",
     );
     let git_repo = test.git_repo();
-    let cmd = mergetool::resolve_merge_tool_cmd(&git_repo)
+    let cmd = mergetool::resolve_merge_tool(&git_repo)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cmd;
     assert_eq!(cmd, "fancy $LOCAL $REMOTE $MERGED");
 }
 
 #[test]
-fn resolve_merge_tool_cmd_returns_none_for_unknown_tool_without_cmd() {
+fn resolve_merge_tool_returns_none_for_unknown_tool_without_cmd() {
     let test = common::TestRepo::new();
     test.set_config("merge.tool", "totally-unknown-tool-xyz");
     let git_repo = test.git_repo();
     // No mergetool.<name>.cmd set and not a known builtin → None.
-    assert!(
-        mergetool::resolve_merge_tool_cmd(&git_repo)
-            .unwrap()
-            .is_none()
-    );
+    assert!(mergetool::resolve_merge_tool(&git_repo).unwrap().is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +254,13 @@ fn stage_file_clears_conflict_entries_in_index() {
 // run_for_all_files end-to-end pipeline
 // ---------------------------------------------------------------------------
 
+fn trusted(cmd: &str) -> mergetool::MergeTool {
+    mergetool::MergeTool {
+        cmd: cmd.to_string(),
+        trust_exit_code: true,
+    }
+}
+
 /// Full pipeline test: configure a shell command that resolves by copying LOCAL
 /// (the ours-side) to MERGED, then verify the index conflict is cleared and
 /// rebase_continue can complete successfully.
@@ -275,8 +287,13 @@ fn run_for_all_files_stages_file_and_clears_conflict() {
 
     // Use 'cp $LOCAL $MERGED' as the "merge tool" — takes the ours-side content.
     let cmd = "cp $LOCAL $MERGED";
-    mergetool::run_for_all_files(cmd, &workdir, &mut git_repo, &state.conflicting_files)
-        .expect("run_for_all_files should succeed");
+    mergetool::run_for_all_files(
+        &trusted(cmd),
+        &workdir,
+        &mut git_repo,
+        &state.conflicting_files,
+    )
+    .expect("run_for_all_files should succeed");
 
     // Conflict must be cleared in the index.
     let remaining = git_repo.read_conflicting_files();
@@ -304,8 +321,13 @@ fn run_for_all_files_leaves_a_file_conflicted_while_markers_remain() {
     let mut git_repo = test.git_repo();
     let workdir = git_repo.workdir().unwrap();
 
-    mergetool::run_for_all_files("true", &workdir, &mut git_repo, &state.conflicting_files)
-        .expect("run_for_all_files should succeed");
+    mergetool::run_for_all_files(
+        &trusted("true"),
+        &workdir,
+        &mut git_repo,
+        &state.conflicting_files,
+    )
+    .expect("run_for_all_files should succeed");
 
     assert_eq!(git_repo.read_conflicting_files(), state.conflicting_files);
 }
@@ -348,8 +370,13 @@ fn run_for_all_files_finds_content_at_a_non_utf8_path() {
     let workdir = git_repo.workdir().unwrap();
     // Copies the base-stage content to MERGED — proves BASE was populated.
     let cmd = "cp $BASE $MERGED";
-    mergetool::run_for_all_files(cmd, &workdir, &mut git_repo, &state.conflicting_files)
-        .expect("run_for_all_files should succeed");
+    mergetool::run_for_all_files(
+        &trusted(cmd),
+        &workdir,
+        &mut git_repo,
+        &state.conflicting_files,
+    )
+    .expect("run_for_all_files should succeed");
 
     let merged = std::fs::read(test.repo.workdir().unwrap().join(&path)).unwrap();
     assert_eq!(

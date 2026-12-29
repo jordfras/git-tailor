@@ -232,6 +232,7 @@ Resolving a merge conflict with the **Mergetool** option in the conflict dialog
 uses git's own merge-tool configuration — `merge.tool` for the name, and
 `mergetool.<name>.cmd` if it needs a custom command line. `vimdiff` (and the
 `nvimdiff` variants), `meld`, `kdiff3` and `opendiff` work with the name alone.
+`mergetool.<name>.trustExitCode` is honored too.
 Without `merge.tool` set, that option is unavailable and you can still resolve
 the conflict in your editor.
 

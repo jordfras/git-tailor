@@ -13,6 +13,9 @@ The format is based on
 - `GT_REVERSE`, `GT_FULL`, `GT_NO_STASH` and `GT_NO_FSYNC` accept `1`/`0`,
   `yes`/`no` and `on`/`off` as well as `true`/`false`, instead of refusing to
   start on anything but the last two
+- The built-in `meld` merge tool starts from the common ancestor in the middle
+  pane, as under `git mergetool`, instead of the file with the conflict markers
+  in it
 
 ### Fixed
 
@@ -51,6 +54,11 @@ The format is based on
   conflicted, and a leftover closing marker is no longer missed
 - A file stays conflicted when the merge tool exits successfully but leaves
   conflict markers in it, instead of being staged with the markers
+- A merge tool that exits with an error after saving the file is no longer
+  reported as failed, unless its exit code is known to be reliable, as for
+  `kdiff3` and `vimdiff`. `mergetool.<name>.trustExitCode` overrides this, as
+  under `git mergetool`
+- When the merge tool fails on one file, it is still opened for the ones after it
 - Setting `merge.tool` to `vimdiff2`, `vimdiff3`, `nvimdiff` or `nvimdiff2`
   works. These are git's names for window layouts in Vim and Neovim, but `gt`
   tried to run them as programs, which do not exist
@@ -68,6 +76,8 @@ The format is based on
   unresolved
 - A conflict over a file that used to be a submodule stays unresolved until the
   file is put in place, instead of being committed as a deletion
+- The `opendiff` merge tool is waited for until FileMerge is closed. `gt` went on
+  while it was still open, and left the file unresolved
 
 
 ## [4.0.0] - 2026-11-25
