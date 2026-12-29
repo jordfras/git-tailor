@@ -17,6 +17,9 @@ mod common;
 
 #[path = "mergetool/exit_code.rs"]
 mod exit_code;
+#[cfg(unix)]
+#[path = "mergetool/opendiff.rs"]
+mod opendiff;
 
 use common::prelude::*;
 use git_tailor::mergetool;
