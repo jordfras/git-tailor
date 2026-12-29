@@ -1,0 +1,31 @@
+# Throwaway experiment for T288, not to be merged. It replaces rust.yml on this
+# branch, to not ask for more macOS runners than it needs.
+name: opendiff experiment
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  opendiff:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two kinds of machine, for whichever has a runner to spare.
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v5
+    - name: Does opendiff wait for FileMerge?
+      run: python3 experiment/opendiff.py
+    - name: Upload screenshots
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: screenshots-${{ matrix.os }}
+        path: experiment/*.png
+        if-no-files-found: ignore
