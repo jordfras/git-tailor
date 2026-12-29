@@ -33,6 +33,7 @@ use anyhow::{Context, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use tempfile::NamedTempFile;
 
 /// A merge tool and how to tell whether it succeeded.
 pub struct MergeTool {
@@ -160,94 +161,14 @@ fn run_tool_for_file(
     repo: &mut impl GitRepo,
     file_path: &Path,
 ) -> Result<ToolVerdict> {
-    let base_content = repo
-        .read_index_stage(file_path, 1)
-        .context("failed to read base stage")?
-        .unwrap_or_default();
-    let ours_content = repo
-        .read_index_stage(file_path, 2)
-        .context("failed to read ours stage")?
-        .unwrap_or_default();
-    let theirs_content = repo
-        .read_index_stage(file_path, 3)
-        .context("failed to read theirs stage")?
-        .unwrap_or_default();
-
-    // Include the original file extension so tools can apply syntax highlighting.
-    let ext = file_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-
-    let mut base_tmp = tempfile::Builder::new()
-        .suffix(&format!(".BASE{ext}"))
-        .tempfile()
-        .context("failed to create BASE temp file")?;
-    let mut local_tmp = tempfile::Builder::new()
-        .suffix(&format!(".LOCAL{ext}"))
-        .tempfile()
-        .context("failed to create LOCAL temp file")?;
-    let mut remote_tmp = tempfile::Builder::new()
-        .suffix(&format!(".REMOTE{ext}"))
-        .tempfile()
-        .context("failed to create REMOTE temp file")?;
-
-    base_tmp
-        .write_all(&base_content)
-        .context("failed to write BASE temp file")?;
-    local_tmp
-        .write_all(&ours_content)
-        .context("failed to write LOCAL temp file")?;
-    remote_tmp
-        .write_all(&theirs_content)
-        .context("failed to write REMOTE temp file")?;
-
-    // Flush before the child process opens the files.
-    base_tmp.flush().context("failed to flush BASE temp file")?;
-    local_tmp
-        .flush()
-        .context("failed to flush LOCAL temp file")?;
-    remote_tmp
-        .flush()
-        .context("failed to flush REMOTE temp file")?;
-
+    let sides = ConflictSides::write(repo, file_path)?;
     let merged_path = workdir.join(file_path);
 
-    // Split the command template into program + args, then substitute the
-    // well-known variables so the tool can be launched directly without a shell.
-    // This works on all platforms and handles paths with spaces correctly.
-    let mut parts = shell_words::split(&tool.cmd)
-        .with_context(|| format!("failed to parse merge tool command `{}`", tool.cmd))?;
-    if parts.is_empty() {
-        anyhow::bail!("merge tool command is empty");
-    }
-    let substitute = |s: String| -> std::ffi::OsString {
-        substitute_vars(
-            &s,
-            base_tmp.path(),
-            local_tmp.path(),
-            remote_tmp.path(),
-            &merged_path,
-        )
-    };
-    let prog = substitute(parts.remove(0));
-    let args: Vec<std::ffi::OsString> = parts.into_iter().map(substitute).collect();
-
     let content_before = std::fs::read(&merged_path).ok();
-    let status = std::process::Command::new(&prog)
-        .args(&args)
-        .status()
-        .with_context(|| format!("failed to launch merge tool `{}`", prog.to_string_lossy()))?;
-
-    // Temp files are kept alive (not dropped) until here, ensuring the child
-    // can read them for the full duration of its execution.
-    drop(base_tmp);
-    drop(local_tmp);
-    drop(remote_tmp);
-
-    let wrote_file = || std::fs::read(&merged_path).ok() != content_before;
-    if !status.success() && (tool.trust_exit_code || !wrote_file()) {
+    let status = launch(&tool.cmd, &sides, &merged_path)?;
+    let succeeded = status.success()
+        || !tool.trust_exit_code && std::fs::read(&merged_path).ok() != content_before;
+    if !succeeded {
         return Ok(ToolVerdict::Failed(status));
     }
 
@@ -257,6 +178,79 @@ fn run_tool_for_file(
         .with_context(|| format!("failed to stage resolved file '{}'", file_path.display()))?;
 
     Ok(ToolVerdict::Finished)
+}
+
+/// The three versions of a conflicting file, in temp files that are deleted when
+/// this is dropped.
+struct ConflictSides {
+    base: NamedTempFile,
+    local: NamedTempFile,
+    remote: NamedTempFile,
+}
+
+impl ConflictSides {
+    fn write(repo: &impl GitRepo, file_path: &Path) -> Result<Self> {
+        Ok(Self {
+            base: write_index_stage(repo, file_path, 1, "BASE")?,
+            local: write_index_stage(repo, file_path, 2, "LOCAL")?,
+            remote: write_index_stage(repo, file_path, 3, "REMOTE")?,
+        })
+    }
+}
+
+/// Write one index stage to a temp file, empty when the file has no such stage.
+fn write_index_stage(
+    repo: &impl GitRepo,
+    file_path: &Path,
+    stage: i32,
+    name: &str,
+) -> Result<NamedTempFile> {
+    let content = repo
+        .read_index_stage(file_path, stage)
+        .with_context(|| format!("failed to read the {name} version"))?
+        .unwrap_or_default();
+    // Include the original file extension so tools can apply syntax highlighting.
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let write = || -> std::io::Result<NamedTempFile> {
+        let mut file = tempfile::Builder::new()
+            .suffix(&format!(".{name}{ext}"))
+            .tempfile()?;
+        file.write_all(&content)?;
+        file.flush()?;
+        Ok(file)
+    };
+    write().with_context(|| format!("failed to write the {name} temp file"))
+}
+
+/// Run `cmd` to its end.
+///
+/// The template is split into program and arguments, and the variables then
+/// substituted, so the tool is launched without a shell. This works on all
+/// platforms and handles paths with spaces.
+fn launch(cmd: &str, sides: &ConflictSides, merged_path: &Path) -> Result<ExitStatus> {
+    let mut parts = shell_words::split(cmd)
+        .with_context(|| format!("failed to parse merge tool command `{cmd}`"))?;
+    if parts.is_empty() {
+        anyhow::bail!("merge tool command is empty");
+    }
+    let substitute = |s: String| -> std::ffi::OsString {
+        substitute_vars(
+            &s,
+            sides.base.path(),
+            sides.local.path(),
+            sides.remote.path(),
+            merged_path,
+        )
+    };
+    let prog = substitute(parts.remove(0));
+    std::process::Command::new(&prog)
+        .args(parts.into_iter().map(substitute))
+        .status()
+        .with_context(|| format!("failed to launch merge tool `{}`", prog.to_string_lossy()))
 }
 
 /// Substitute the merge tool's `$BASE`/`$LOCAL`/`$REMOTE`/`$MERGED` variables
