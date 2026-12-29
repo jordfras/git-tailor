@@ -191,11 +191,12 @@ Guidelines:
   not trust (`meld`, `opendiff`) and checks whether `$MERGED` changed instead.
   Do the same for those, honor `mergetool.<name>.trustExitCode`, and consider
   going on to the next file after a failure.
-- [ ] T288 P3 bug - `opendiff` may return while FileMerge is still open, and the
+- [X] T288 P3 bug - `opendiff` returns while FileMerge is still open, and the
   temp files it shows are then deleted. Git runs it as `opendiff ... | cat`,
-  presumably to wait for the window to close. Confirm on a Mac first. We launch
-  tools without a shell, so capture stdout through a pipe instead of `| cat`.
-  (Flags: HUMAN INPUT)
+  which waits for the window to close. Confirmed on a macOS runner: `opendiff`
+  exits after 7-9 seconds, but a pipe from its stdout closes only with FileMerge.
+  We launch tools without a shell, so read stdout through a pipe instead of
+  `| cat`.
 - [X] T289 P3 feat - Start `meld` from the base version, as git does:
   `meld --output=$MERGED $LOCAL $BASE $REMOTE`. Today the middle pane is the file
   with the conflict markers in it, which git does only for versions of meld
