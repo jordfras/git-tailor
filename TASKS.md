@@ -171,7 +171,7 @@ Guidelines:
   modify/delete, others?) and require a sign that the user chose: the file
   changed since the conflict was written, or an explicit confirmation. Must cover
   Continue as well as the merge tool.
-- [ ] T287 P3 bug - A non-zero exit from the merge tool is always a failure, and
+- [X] T287 P3 bug - A non-zero exit from the merge tool is always a failure, and
   the remaining files are not opened. Git ignores the exit code of tools it does
   not trust (`meld`, `opendiff`) and checks whether `$MERGED` changed instead.
   Do the same for those, honor `mergetool.<name>.trustExitCode`, and consider
@@ -181,7 +181,7 @@ Guidelines:
   presumably to wait for the window to close. Confirm on a Mac first. We launch
   tools without a shell, so capture stdout through a pipe instead of `| cat`.
   (Flags: HUMAN INPUT)
-- [ ] T289 P3 feat - Start `meld` from the base version, as git does:
+- [X] T289 P3 feat - Start `meld` from the base version, as git does:
   `meld --output=$MERGED $LOCAL $BASE $REMOTE`. Today the middle pane is the file
   with the conflict markers in it, which git does only for versions of meld
   without `--output`. Git's `--auto-merge` is opt-in
