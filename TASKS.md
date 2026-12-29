@@ -159,6 +159,21 @@ Guidelines:
     LCS over the region, which is short.
   * Whether "apply both" for clean adjacent edits should also need a key, or
     only be shown. Start with a key; relax it if it proves tedious.
+  * Whether to build on the `diffbandit-diff` crate (Apache-2.0, no dependencies,
+    ported from IntelliJ) instead of the steps above. Its `MergeDocument` takes
+    base, ours and theirs, and has accept ours/theirs/both and undo. Tried with
+    0.3.0: it merges adjacent edits, an edit next to an insert, and the same edit
+    where one side also changed the next line, and leaves inserts at the same
+    point and different edits of the same word.
+    - It also merges edits to different words on one line, which goes beyond this
+      task and must never be applied unseen.
+    - It takes `&str`, so a file that is not UTF-8 stays with the merge tool.
+    - It is young: pin the version, or copy `merge.rs` and what it needs, with the
+      notices.
+  **Inspiration for the view:** the three panes of `diffbandit merge` (ours,
+  result, theirs), with connectors between them and one key per choice. Its code
+  draws on a screen type of its own rather than ratatui, so borrow the ideas, not
+  the code.
   Alternatives for users meanwhile: git-mediate and mergiraf (`mergiraf solve`)
   resolve trivial conflicts from the terminal, without asking. A built-in 3-way
   editor is out of scope: `nvimdiff3`/`vimdiff3` already cover the terminal.
