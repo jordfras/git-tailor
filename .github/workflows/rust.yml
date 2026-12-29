@@ -45,7 +45,9 @@ jobs:
       # agree with it.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Not macos-latest, which is ARM: its jobs often time out waiting for a
+        # runner. No code here depends on the processor, so Intel does as well.
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v5
