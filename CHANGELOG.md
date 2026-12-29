@@ -13,6 +13,9 @@ The format is based on
 - `GT_REVERSE`, `GT_FULL`, `GT_NO_STASH` and `GT_NO_FSYNC` accept `1`/`0`,
   `yes`/`no` and `on`/`off` as well as `true`/`false`, instead of refusing to
   start on anything but the last two
+- The built-in `meld` merge tool starts from the common ancestor in the middle
+  pane, as under `git mergetool`, instead of the file with the conflict markers
+  in it
 
 ### Fixed
 

@@ -129,7 +129,7 @@ fn resolve_merge_tool_returns_builtin_for_meld() {
         .unwrap()
         .unwrap()
         .cmd;
-    assert_eq!(cmd, "meld $LOCAL $MERGED $REMOTE");
+    assert_eq!(cmd, "meld --output=$MERGED $LOCAL $BASE $REMOTE");
 }
 
 #[test]

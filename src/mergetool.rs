@@ -83,7 +83,8 @@ fn builtin_cmd(name: &str) -> Option<String> {
         "vimdiff3" => Some("vimdiff -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
         "nvimdiff" | "nvimdiff2" => Some("nvim -d $LOCAL $MERGED $REMOTE".to_string()),
         "nvimdiff3" => Some("nvim -d $LOCAL $BASE $REMOTE $MERGED".to_string()),
-        "meld" => Some("meld $LOCAL $MERGED $REMOTE".to_string()),
+        // Without `--output` the middle pane would be the file with the markers.
+        "meld" => Some("meld --output=$MERGED $LOCAL $BASE $REMOTE".to_string()),
         "kdiff3" => Some(
             "kdiff3 --auto --L1 \"$MERGED (Base)\" --L2 \"$MERGED (Local)\" \
              --L3 \"$MERGED (Remote)\" -o $MERGED $BASE $LOCAL $REMOTE"
