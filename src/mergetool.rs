@@ -32,7 +32,7 @@ use crate::repo::GitRepo;
 use anyhow::{Context, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{Command, ExitStatus, Stdio};
 use tempfile::NamedTempFile;
 
 /// A merge tool and how to tell whether it succeeded.
@@ -226,7 +226,7 @@ fn write_index_stage(
     write().with_context(|| format!("failed to write the {name} temp file"))
 }
 
-/// Run `cmd` to its end.
+/// Run `cmd` until the user is done with the tool.
 ///
 /// The template is split into program and arguments, and the variables then
 /// substituted, so the tool is launched without a shell. This works on all
@@ -247,10 +247,30 @@ fn launch(cmd: &str, sides: &ConflictSides, merged_path: &Path) -> Result<ExitSt
         )
     };
     let prog = substitute(parts.remove(0));
-    std::process::Command::new(&prog)
-        .args(parts.into_iter().map(substitute))
-        .status()
-        .with_context(|| format!("failed to launch merge tool `{}`", prog.to_string_lossy()))
+    let mut command = Command::new(&prog);
+    command.args(parts.into_iter().map(substitute));
+    let status = if exits_before_its_window_closes(Path::new(&prog)) {
+        wait_for_output_to_close(&mut command)
+    } else {
+        command.status()
+    };
+    status.with_context(|| format!("failed to launch merge tool `{}`", prog.to_string_lossy()))
+}
+
+/// `opendiff` only hands the files over to FileMerge.
+fn exits_before_its_window_closes(prog: &Path) -> bool {
+    prog.file_name().is_some_and(|name| name == "opendiff")
+}
+
+/// Run `command` until every process that inherited its stdout is done with it,
+/// as git does with `opendiff ... | cat`. Not for a tool that draws in the
+/// terminal, as its stdout is a pipe.
+fn wait_for_output_to_close(command: &mut Command) -> std::io::Result<ExitStatus> {
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    if let Some(mut output) = child.stdout.take() {
+        std::io::copy(&mut output, &mut std::io::stdout())?;
+    }
+    child.wait()
 }
 
 /// Substitute the merge tool's `$BASE`/`$LOCAL`/`$REMOTE`/`$MERGED` variables

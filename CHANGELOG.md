@@ -76,6 +76,8 @@ The format is based on
   unresolved
 - A conflict over a file that used to be a submodule stays unresolved until the
   file is put in place, instead of being committed as a deletion
+- The `opendiff` merge tool is waited for until FileMerge is closed. `gt` went on
+  while it was still open, and left the file unresolved
 
 
 ## [4.0.0] - 2026-11-25
